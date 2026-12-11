@@ -146,23 +146,19 @@ final class GPURaceHarness: ObservableObject {
         ]
         defer { for p in argv { if let p { free(p) } } }
 
-        let fa = UnsafeMutablePointer<posix_spawn_file_actions_t>.allocate(capacity: 1)
-        let attr = UnsafeMutablePointer<posix_spawnattr_t>.allocate(capacity: 1)
-        memset(fa, 0, MemoryLayout<posix_spawn_file_actions_t>.size)
-        memset(attr, 0, MemoryLayout<posix_spawnattr_t>.size)
-        posix_spawn_file_actions_init(fa)
-        posix_spawnattr_init(attr)
+        var fa: posix_spawn_file_actions_t?
+        var attr: posix_spawnattr_t?
+        posix_spawn_file_actions_init(&fa)
+        posix_spawnattr_init(&attr)
         defer {
-            posix_spawn_file_actions_destroy(fa)
-            posix_spawnattr_destroy(attr)
-            fa.deallocate()
-            attr.deallocate()
+            posix_spawn_file_actions_destroy(&fa)
+            posix_spawnattr_destroy(&attr)
         }
 
         let spawnNs = nowNs()
         let rc = helper.withCString { helperC in
             argv.withUnsafeMutableBufferPointer { buf in
-                posix_spawn(&pid, helperC, fa, attr, buf.baseAddress, environ)
+                posix_spawn(&pid, helperC, &fa, &attr, buf.baseAddress, environ)
             }
         }
         if rc != 0 {

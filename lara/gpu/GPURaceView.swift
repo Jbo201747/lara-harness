@@ -41,12 +41,17 @@ struct GPURaceView: View {
                 }
                 .disabled(harness.running)
 
+                Button(harness.running ? "Running…" : "UAF B4: unretained + munmap") {
+                    harness.runUAFB4()
+                }
+                .disabled(harness.running)
+
                 Button("GPU sanity (in-process)") {
                     harness.sanity()
                 }
                 .disabled(harness.running)
             } footer: {
-                Text("Run via share extension: the proving canary. B0: separate shared pages. B1: anon target, 64 MB pool. B1.1: file target, unlinked, 16 KB chunks. B1.2: anon target + 16 KB chunks. B1.3: file target read back after done, to see whether the target write landed at all. A marker in a post-death chunk is the write-after-free result.")
+                Text("B0: split shared pages. B1: anon target, 64 MB pool. B1.1: file target + 16 KB chunks. B1.2: anon + 16 KB chunks. B1.3: target read-back. B4: unretained command buffer; the client drops and munmaps the target immediately after commit. A marker in a post-death chunk is the write-after-free result.")
                     .font(.footnote)
             }
 

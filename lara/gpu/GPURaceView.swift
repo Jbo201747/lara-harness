@@ -16,12 +16,27 @@ struct GPURaceView: View {
                 }
                 .disabled(harness.running)
 
+                Button(harness.running ? "Running…" : "UAF B0: shared target") {
+                    harness.runUAFShared()
+                }
+                .disabled(harness.running)
+
+                Button(harness.running ? "Running…" : "UAF B1: freed target") {
+                    harness.runUAFFreed()
+                }
+                .disabled(harness.running)
+
                 Button("GPU sanity (in-process)") {
                     harness.sanity()
                 }
                 .disabled(harness.running)
+
+                Button("SPTM descriptor probe") {
+                    harness.probeSPTM()
+                }
+                .disabled(harness.running)
             } footer: {
-                Text("Tap “Run via share extension”, then pick “GPU Canary” in the share sheet. The extension submits the kernel and exits; the app then writes `go`. A `marker=1` after `go` is a surviving UAT translation.")
+                Text("Run via share extension: the proving canary (gate + marker in one page). UAF B0: gate and target are separate shared pages, validating the split. UAF B1: target is client-only and freed at death; the host fills a victim pool and scans for the marker. SPTM probe requires kernel R/W and may panic if SPTM memory is isolated.")
                     .font(.footnote)
             }
 

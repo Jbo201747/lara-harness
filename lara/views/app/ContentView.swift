@@ -30,6 +30,7 @@ struct ContentView: View {
                 RCSection
                 ActionsSection
                 DebugSection
+                ResearchSection
                 InlineLogsSection
             }
             .navigationTitle("lara")
@@ -292,6 +293,14 @@ struct ContentView: View {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    private var ResearchSection: some View {
+        Section(header: HeaderLabel(text: "Research", icon: "cpu")) {
+            NavigationLink("SPTM UAT ctx-removal race") {
+                GPURaceView()
             }
         }
     }

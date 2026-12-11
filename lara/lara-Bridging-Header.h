@@ -20,6 +20,7 @@
 #import "persistence.h"
 #import "ota.h"
 #import "screentime.h"
+#import "gpu/gpu_canary_api.h"
 
 #import <zlib.h>
 

@@ -29,12 +29,28 @@ rm -rf "$PWD/build/Payload"
 mkdir -p "$PWD/build/Payload"
 cp -R "$APP_PATH" "$PWD/build/Payload/"
 
-plutil -replace UIFileSharingEnabled -bool YES "$PWD/build/Payload/lara.app/Info.plist"
-
 if ! command -v ldid >/dev/null 2>&1; then
   echo "ERROR: ldid not installed. Install with: brew install ldid" >&2
   exit 1
 fi
+
+# Build the race-test helper and its metallib into the app bundle. This is a
+# plain CLI Mach-O, not a target in the Xcode project, so it stays out of the
+# normal app build (and can be signed with the same entitlements below).
+FW="$PWD/build/Payload/lara.app/Frameworks"
+mkdir -p "$FW"
+xcrun --sdk iphoneos metal -c "$PWD/scripts/gpuworker.metal" -o "$PWD/build/gpuworker.air"
+xcrun --sdk iphoneos metallib "$PWD/build/gpuworker.air" -o "$FW/gpuworker.metallib"
+xcrun --sdk iphoneos clang -arch arm64e \
+  -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" \
+  -fobjc-arc -O2 -I"$PWD/lara/gpu" \
+  -framework Foundation -framework Metal \
+  "$PWD/scripts/gpuworker.m" -o "$FW/gpuworker"
+chmod +x "$FW/gpuworker"
+ldid -SConfig/lara.entitlements "$FW/gpuworker"
+
+plutil -replace UIFileSharingEnabled -bool YES "$PWD/build/Payload/lara.app/Info.plist"
+
 ldid -SConfig/lara.entitlements "$PWD/build/Payload/lara.app/lara"
 (cd "$PWD/build" && /usr/bin/zip -qry lara.ipa Payload)
 

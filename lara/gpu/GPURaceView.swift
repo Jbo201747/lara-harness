@@ -6,7 +6,12 @@ struct GPURaceView: View {
     var body: some View {
         List {
             Section {
-                Button(harness.running ? "Running…" : "Run spawned canary") {
+                Button(harness.running ? "Running…" : "Run via share extension") {
+                    harness.runViaExtension()
+                }
+                .disabled(harness.running)
+
+                Button("Run spawned helper (usually exec-denied)") {
                     harness.run()
                 }
                 .disabled(harness.running)
@@ -16,7 +21,7 @@ struct GPURaceView: View {
                 }
                 .disabled(harness.running)
             } footer: {
-                Text("The spawned canary kills its helper task while a Metal kernel is running, then writes `go` and looks for a late write. A `marker=1` after `go` is a surviving UAT translation.")
+                Text("Tap “Run via share extension”, then pick “GPU Canary” in the share sheet. The extension submits the kernel and exits; the app then writes `go`. A `marker=1` after `go` is a surviving UAT translation.")
                     .font(.footnote)
             }
 

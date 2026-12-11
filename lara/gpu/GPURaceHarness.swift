@@ -2,6 +2,7 @@ import Foundation
 import Combine
 import Darwin
 import Metal
+import UIKit
 
 final class GPURaceHarness: ObservableObject {
     @Published var lines: [String] = []
@@ -244,19 +245,7 @@ final class GPURaceHarness: ObservableObject {
         }
 
         if rc != 0 {
-            emit("posix_spawn failed rc=\(rc); trying fork()")
-            let child = fork()
-            if child == 0 {
-                runChild(base: base, lib: usedLib)
-                _exit(0)
-            } else if child > 0 {
-                pid = child
-                rc = 0
-                usedHelper = "fork:\(child)"
-                emit("forked child pid \(child)")
-            } else {
-                emit("fork failed errno=\(errno)")
-            }
+            emit("posix_spawn failed rc=\(rc); use the share-extension path")
         }
 
         if rc != 0 {
@@ -316,5 +305,101 @@ final class GPURaceHarness: ObservableObject {
         } else {
             emit("VERDICT: NO LATE WRITE — translation was gone or the driver quiesced the context")
         }
+    }
+
+    // The only second-process path iOS allows a sandboxed host: a system
+    // extension. The share sheet is the trigger; the user taps "GPU Canary".
+    func runViaExtension() {
+        guard !running else { return }
+        running = true
+        lines.removeAll()
+
+        guard let path = appGroupFile() else {
+            emit("ERROR: app group container unavailable (group entitlement not granted)")
+            running = false
+            return
+        }
+        unlink(path)
+        guard let base = gpu_canary_map(path) else {
+            emit("ERROR: mmap failed \(path)")
+            running = false
+            return
+        }
+        gpu_canary_reset(base)
+        emit("shared \(path)")
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            guard let scene = UIApplication.shared.connectedScenes
+                    .compactMap({ $0 as? UIWindowScene }).first,
+                  let root = scene.keyWindow?.rootViewController else {
+                self.emit("ERROR: no presenter for share sheet")
+                gpu_canary_unmap(base)
+                self.running = false
+                return
+            }
+            let vc = UIActivityViewController(activityItems: ["gpu"], applicationActivities: nil)
+            vc.completionWithItemsHandler = { _, _, _, _ in
+                self.emit("share sheet dismissed")
+            }
+            root.present(vc, animated: true)
+        }
+
+        work.async { [weak self] in
+            guard let self else { return }
+            let start = self.nowNs()
+            var submitted = false
+            while self.nowNs() - start < 30_000_000_000 {
+                if gpu_canary_get(base, 5) != 0 { submitted = true; break }
+                usleep(10_000)
+            }
+            self.emit("submitted=\(submitted ? 1 : 0) helper_ready=\(gpu_canary_get(base, 6))")
+            if !submitted {
+                self.emit("VERDICT: INVALID — extension never submitted (was GPU Canary tapped?)")
+                gpu_canary_unmap(base)
+                DispatchQueue.main.async { self.running = false }
+                return
+            }
+
+            // The extension _exit()s immediately after commit. Give the task
+            // teardown (and therefore the UAT context removal) time to land.
+            usleep(800_000)
+            let goNs = self.nowNs()
+            gpu_canary_set(base, 1, 1)
+            self.emit("go set +0.8s after submitted")
+
+            var marker = false
+            while self.nowNs() - goNs < 10_000_000_000 {
+                if gpu_canary_get(base, 2) != 0 { marker = true; break }
+                if gpu_canary_get(base, 3) != 0 { break }
+                usleep(2_000)
+            }
+
+            let started = gpu_canary_get(base, 0)
+            let done = gpu_canary_get(base, 3)
+            let timeout = gpu_canary_get(base, 4)
+            let exitCode = gpu_canary_get(base, 7)
+
+            self.emit("RESULT started=\(started) marker=\(marker ? 1 : 0) done=\(done) timeout=\(timeout) helper_exit=\(exitCode)")
+            if marker {
+                self.emit("VERDICT: RACE FIRED — GPU wrote through the dead extension task's context after go")
+            } else if started == 0 {
+                self.emit("VERDICT: INVALID — kernel never started (helper_exit=\(exitCode))")
+            } else if timeout != 0 {
+                self.emit("VERDICT: INCONCLUSIVE — kernel timed out before go")
+            } else {
+                self.emit("VERDICT: NO LATE WRITE — translation was gone or the driver quiesced the context")
+            }
+            gpu_canary_unmap(base)
+            DispatchQueue.main.async { self.running = false }
+        }
+    }
+
+    private func appGroupFile() -> String? {
+        guard let dir = FileManager.default.containerURL(
+            forSecurityApplicationGroupIdentifier: "group.com.roooot.lara.AMZ9N7PASY") else {
+            return nil
+        }
+        return dir.appendingPathComponent("gpu_canary.bin").path
     }
 }

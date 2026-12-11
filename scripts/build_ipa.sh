@@ -49,6 +49,21 @@ xcrun --sdk iphoneos clang -arch arm64e \
 chmod +x "$FW/gpuworker"
 ldid -SConfig/lara.entitlements "$FW/gpuworker"
 
+# Share Extension client: iOS launches this as its own task, which is the
+# only second-process path available to an iLoader-signed (sandboxed) app.
+EXT="$PWD/build/Payload/lara.app/PlugIns/GPUCanary.appex"
+mkdir -p "$EXT"
+xcrun --sdk iphoneos clang -arch arm64e \
+  -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" \
+  -fobjc-arc -fapplication-extension -O2 -I"$PWD/lara/gpu" \
+  -framework UIKit -framework Foundation -framework Metal -lextension \
+  -Wl,-e,_NSExtensionMain \
+  "$PWD/GPUCanary/GPUCanaryViewController.m" -o "$EXT/GPUCanary"
+cp "$PWD/GPUCanary/Info.plist" "$EXT/Info.plist"
+cp "$FW/gpuworker.metallib" "$EXT/gpuworker.metallib"
+printf 'APPL????' > "$EXT/PkgInfo"
+ldid -SConfig/gpucanary.entitlements "$EXT/GPUCanary"
+
 plutil -replace UIFileSharingEnabled -bool YES "$PWD/build/Payload/lara.app/Info.plist"
 
 ldid -SConfig/lara.entitlements "$PWD/build/Payload/lara.app/lara"

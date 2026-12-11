@@ -113,13 +113,39 @@ final class GPURaceHarness: ObservableObject {
         emit("SANITY started=\(gpu_canary_get(base, 0)) marker=\(gpu_canary_get(base, 2)) done=\(gpu_canary_get(base, 3)) timeout=\(gpu_canary_get(base, 4))")
     }
 
+    private func spawnHelper(_ helper: String, shared: String, lib: String, pid: inout pid_t) -> Int32 {
+        var argv: [UnsafeMutablePointer<CChar>?] = [
+            strdup(helper),
+            strdup(shared),
+            strdup(String(spinLimit)),
+            strdup(lib),
+            nil
+        ]
+        defer { for p in argv { if let p { free(p) } } }
+
+        var fa: posix_spawn_file_actions_t?
+        var attr: posix_spawnattr_t?
+        posix_spawn_file_actions_init(&fa)
+        posix_spawnattr_init(&attr)
+        defer {
+            posix_spawn_file_actions_destroy(&fa)
+            posix_spawnattr_destroy(&attr)
+        }
+
+        return helper.withCString { helperC in
+            argv.withUnsafeMutableBufferPointer { buf in
+                posix_spawn(&pid, helperC, &fa, &attr, buf.baseAddress, environ)
+            }
+        }
+    }
+
     private func runSpawned() {
         let helper = (Bundle.main.privateFrameworksPath
                       ?? (Bundle.main.bundlePath + "/Frameworks")) + "/gpuworker"
         let lib = metallibPath()
 
-        guard FileManager.default.isExecutableFile(atPath: helper) else {
-            emit("ERROR: helper missing or not executable: \(helper)")
+        guard FileManager.default.fileExists(atPath: helper) else {
+            emit("ERROR: helper missing: \(helper)")
             return
         }
 
@@ -136,36 +162,46 @@ final class GPURaceHarness: ObservableObject {
         emit("metallib \(lib)")
         emit("shared \(path)")
 
-        var pid: pid_t = 0
-        var argv: [UnsafeMutablePointer<CChar>?] = [
-            strdup(helper),
-            strdup(path),
-            strdup(String(spinLimit)),
-            strdup(lib),
-            nil
-        ]
-        defer { for p in argv { if let p { free(p) } } }
-
-        var fa: posix_spawn_file_actions_t?
-        var attr: posix_spawnattr_t?
-        posix_spawn_file_actions_init(&fa)
-        posix_spawnattr_init(&attr)
-        defer {
-            posix_spawn_file_actions_destroy(&fa)
-            posix_spawnattr_destroy(&attr)
+        // iLoader re-signs the bundle and can drop the executable bit on a
+        // nested helper. Try chmod in place, then fall back to a writable
+        // copy in the app's tmp directory (the Mach-O signature travels with
+        // the file; only the path changes).
+        if !FileManager.default.isExecutableFile(atPath: helper) {
+            let r = chmod(helper, 0o755)
+            emit("helper not executable; chmod rc=\(r) errno=\(errno)")
         }
 
         let spawnNs = nowNs()
-        let rc = helper.withCString { helperC in
-            argv.withUnsafeMutableBufferPointer { buf in
-                posix_spawn(&pid, helperC, &fa, &attr, buf.baseAddress, environ)
+        var pid: pid_t = 0
+        var usedHelper = helper
+        var usedLib = lib
+        var rc = spawnHelper(usedHelper, shared: path, lib: usedLib, pid: &pid)
+
+        if rc != 0 {
+            emit("spawn in place rc=\(rc) errno=\(errno); trying tmp copy")
+            let tmpDir = NSTemporaryDirectory()
+            let tmpHelper = tmpDir + "gpuworker"
+            let tmpLib = tmpDir + "gpuworker.metallib"
+            try? FileManager.default.removeItem(atPath: tmpHelper)
+            try? FileManager.default.removeItem(atPath: tmpLib)
+            do {
+                try FileManager.default.copyItem(atPath: helper, toPath: tmpHelper)
+                try FileManager.default.copyItem(atPath: lib, toPath: tmpLib)
+                _ = chmod(tmpHelper, 0o755)
+                usedHelper = tmpHelper
+                usedLib = tmpLib
+                emit("using tmp helper \(tmpHelper)")
+                rc = spawnHelper(usedHelper, shared: path, lib: usedLib, pid: &pid)
+            } catch {
+                emit("tmp copy failed: \(error)")
             }
         }
+
         if rc != 0 {
             emit("ERROR: posix_spawn rc=\(rc) errno=\(errno) (\(String(cString: strerror(errno))))")
             return
         }
-        emit("spawned pid \(pid)")
+        emit("spawned pid \(pid) using \(usedHelper)")
 
         var sawStarted = false
         var status: Int32 = 0

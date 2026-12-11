@@ -31,12 +31,17 @@ struct GPURaceView: View {
                 }
                 .disabled(harness.running)
 
+                Button(harness.running ? "Running…" : "UAF B1.2: anon + chunks") {
+                    harness.runUAFB12()
+                }
+                .disabled(harness.running)
+
                 Button("GPU sanity (in-process)") {
                     harness.sanity()
                 }
                 .disabled(harness.running)
             } footer: {
-                Text("Run via share extension: the proving canary (gate + marker in one page). UAF B0: separate shared pages, validates the split. UAF B1: client-only anonymous target, freed at death, 64 MB pool. UAF B1.1: host-controlled file target, unlinked after death, 16 KB victim chunks. A marker in the post-death allocation is the write-after-free result.")
+                Text("Run via share extension: the proving canary. UAF B0: separate shared pages, validates the split. UAF B1: anon target, 64 MB pool. B1.1: host-controlled file target, unlinked, 16 KB chunks. B1.2: anonymous target + 16 KB chunks (no file cache); a miss here points at in-flight page retention. A marker in a post-death chunk is the write-after-free result.")
                     .font(.footnote)
             }
 

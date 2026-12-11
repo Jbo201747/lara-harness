@@ -446,6 +446,10 @@ final class GPURaceHarness: ObservableObject {
     // munmaps it immediately after commit, before the GPU writes.
     func runUAFB4() { runUAF(mode: 6) }
 
+    // B5: retained gate, target referenced through an argument buffer (not
+    // retained); the client waits for `started`, then frees the target.
+    func runUAFB5() { runUAF(mode: 7) }
+
     private func runUAF(mode: UInt32) {
         guard !running else { return }
         running = true
@@ -570,7 +574,7 @@ final class GPURaceHarness: ObservableObject {
                 } else {
                     self.emit("ERROR: victim pool mmap failed")
                 }
-            } else if mode == 3 || mode == 4 || mode == 6 {
+            } else if mode == 3 || mode == 4 || mode == 6 || mode == 7 {
                 let ready = gpu_canary_get(gate, 2)
                 self.emit("target_ready gate=0x\(String(ready, radix: 16))")
                 if mode == 3, let tp = fileTargetPath {
@@ -616,7 +620,7 @@ final class GPURaceHarness: ObservableObject {
                 } else {
                     self.emit("VERDICT: NO TARGET WRITE — split-buffer path failed")
                 }
-            } else if mode == 3 || mode == 4 || mode == 6 {
+            } else if mode == 3 || mode == 4 || mode == 6 || mode == 7 {
                 var foundAt = -1
                 for (i, p) in chunks.enumerated() {
                     let words = p.bindMemory(to: UInt32.self, capacity: chunkSize / 4)

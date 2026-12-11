@@ -63,3 +63,36 @@ kernel void uaf(device atomic_uint *g [[buffer(0)]],
         atomic_store_explicit(&g[4], 1u, memory_order_relaxed);
     }
 }
+
+/*
+ * Argument-buffer variant: the gate is bound directly (retained by the
+ * command buffer); the target is reached through an argument buffer and is
+ * deliberately NOT bound to the encoder, so the command buffer does not
+ * retain it. The app can free the target while the kernel spins.
+ */
+struct UAFArgs {
+    device atomic_uint *target;
+};
+
+kernel void uaf_ab(device atomic_uint *g [[buffer(0)]],
+                   device UAFArgs &args [[buffer(1)]],
+                   constant uint &limit [[buffer(2)]],
+                   uint tid [[thread_position_in_grid]]) {
+    if (tid != 0u) return;
+
+    atomic_store_explicit(&g[0], 0x11111111u, memory_order_relaxed);
+
+    uint i = 0u;
+    uint v = 0u;
+    do {
+        v = atomic_load_explicit(&g[1], memory_order_relaxed);
+        i++;
+    } while (v == 0u && i < limit);
+
+    if (v != 0u) {
+        atomic_store_explicit(args.target, 0xdeadbeefu, memory_order_relaxed);
+        atomic_store_explicit(&g[3], 1u, memory_order_relaxed);
+    } else {
+        atomic_store_explicit(&g[4], 1u, memory_order_relaxed);
+    }
+}

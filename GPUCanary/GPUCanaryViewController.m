@@ -76,7 +76,7 @@ static NSString *const kAppGroup = @"group.com.roooot.lara.AMZ9N7PASY";
     gpu_canary_store(c, 8, (uint32_t)getpid());
     gpu_canary_store(c, 6, 1); /* helper_ready */
 
-    uint32_t mode = gpu_canary_get(c, 9);
+    uint32_t mode = gpu_canary_load(c, 9);
     if (mode == 0 || mode == 1) {
         [self submitUAFWithGate:c dir:dir mode:mode];
     }

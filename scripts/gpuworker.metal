@@ -15,20 +15,19 @@ kernel void canary(device atomic_uint *h [[buffer(0)]],
                    uint tid [[thread_position_in_grid]]) {
     if (tid != 0u) return;
 
-    h[0].store(0x11111111u, memory_order_relaxed);
-    atomic_thread_fence(memory_order_release);
+    atomic_store_explicit(&h[0], 0x11111111u, memory_order_relaxed);
 
     uint i = 0u;
     uint g = 0u;
     do {
-        g = h[1].load(memory_order_acquire);
+        g = atomic_load_explicit(&h[1], memory_order_relaxed);
         i++;
     } while (g == 0u && i < limit);
 
     if (g != 0u) {
-        h[2].store(0xdeadbeefu, memory_order_relaxed);
+        atomic_store_explicit(&h[2], 0xdeadbeefu, memory_order_relaxed);
     } else {
-        h[4].store(1u, memory_order_relaxed);
+        atomic_store_explicit(&h[4], 1u, memory_order_relaxed);
     }
-    h[3].store(1u, memory_order_relaxed);
+    atomic_store_explicit(&h[3], 1u, memory_order_relaxed);
 }

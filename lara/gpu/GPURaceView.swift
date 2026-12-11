@@ -26,17 +26,17 @@ struct GPURaceView: View {
                 }
                 .disabled(harness.running)
 
+                Button(harness.running ? "Running…" : "UAF B1.1: file + chunks") {
+                    harness.runUAFB11()
+                }
+                .disabled(harness.running)
+
                 Button("GPU sanity (in-process)") {
                     harness.sanity()
                 }
                 .disabled(harness.running)
-
-                Button("SPTM descriptor probe") {
-                    harness.probeSPTM()
-                }
-                .disabled(harness.running)
             } footer: {
-                Text("Run via share extension: the proving canary (gate + marker in one page). UAF B0: gate and target are separate shared pages, validating the split. UAF B1: target is client-only and freed at death; the host fills a victim pool and scans for the marker. SPTM probe requires kernel R/W and may panic if SPTM memory is isolated.")
+                Text("Run via share extension: the proving canary (gate + marker in one page). UAF B0: separate shared pages, validates the split. UAF B1: client-only anonymous target, freed at death, 64 MB pool. UAF B1.1: host-controlled file target, unlinked after death, 16 KB victim chunks. A marker in the post-death allocation is the write-after-free result.")
                     .font(.footnote)
             }
 

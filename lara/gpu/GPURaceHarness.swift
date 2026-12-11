@@ -139,6 +139,52 @@ final class GPURaceHarness: ObservableObject {
         }
     }
 
+    // Runs in a forked child. Keep this free of logging, dispatch and ARC-heavy
+    // work: the child inherits a snapshot of a multithreaded process, so a
+    // driver lock held by another thread would deadlock it. alarm() bounds that.
+    private func runChild(base: UnsafeMutableRawPointer, lib: String) {
+        _ = alarm(6)
+        guard let dev = MTLCreateSystemDefaultDevice() else {
+            gpu_canary_set(base, 7, 0xC1); _exit(0xC1)
+        }
+        guard let queue = dev.makeCommandQueue() else {
+            gpu_canary_set(base, 7, 0xC2); _exit(0xC2)
+        }
+        guard let library = try? dev.makeLibrary(URL: URL(fileURLWithPath: lib)) else {
+            gpu_canary_set(base, 7, 0xC3); _exit(0xC3)
+        }
+        guard let fn = library.makeFunction(name: "canary") else {
+            gpu_canary_set(base, 7, 0xC4); _exit(0xC4)
+        }
+        guard let pso = try? dev.makeComputePipelineState(function: fn) else {
+            gpu_canary_set(base, 7, 0xC5); _exit(0xC5)
+        }
+        guard let buf = dev.makeBuffer(bytesNoCopy: base,
+                                       length: Int(GPU_CANARY_BYTES),
+                                       options: .storageModeShared,
+                                       deallocator: nil) else {
+            gpu_canary_set(base, 7, 0xC6); _exit(0xC6)
+        }
+        guard let cb = queue.makeCommandBuffer(),
+              let enc = cb.makeComputeCommandEncoder() else {
+            gpu_canary_set(base, 7, 0xC7); _exit(0xC7)
+        }
+        enc.setComputePipelineState(pso)
+        enc.setBuffer(buf, offset: 0, index: 0)
+        var lim = spinLimit
+        withUnsafeBytes(of: &lim) { enc.setBytes($0.baseAddress!, length: 4, index: 1) }
+        enc.dispatchThreadgroups(MTLSize(width: 1, height: 1, depth: 1),
+                                 threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
+        enc.endEncoding()
+        cb.commit()
+        gpu_canary_set(base, 5, 1)
+        for _ in 0..<100 {
+            if gpu_canary_get(base, 0) != 0 { break }
+            usleep(100)
+        }
+        _exit(0)
+    }
+
     private func runSpawned() {
         let helper = (Bundle.main.privateFrameworksPath
                       ?? (Bundle.main.bundlePath + "/Frameworks")) + "/gpuworker"
@@ -194,6 +240,22 @@ final class GPURaceHarness: ObservableObject {
                 rc = spawnHelper(usedHelper, shared: path, lib: usedLib, pid: &pid)
             } catch {
                 emit("tmp copy failed: \(error)")
+            }
+        }
+
+        if rc != 0 {
+            emit("posix_spawn failed rc=\(rc); trying fork()")
+            let child = fork()
+            if child == 0 {
+                runChild(base: base, lib: usedLib)
+                _exit(0)
+            } else if child > 0 {
+                pid = child
+                rc = 0
+                usedHelper = "fork:\(child)"
+                emit("forked child pid \(child)")
+            } else {
+                emit("fork failed errno=\(errno)")
             }
         }
 

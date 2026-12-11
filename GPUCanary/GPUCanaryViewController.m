@@ -15,6 +15,7 @@
 #import <Metal/Metal.h>
 
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -51,6 +52,24 @@ static NSString *const kAppGroup = @"group.com.roooot.lara.AMZ9N7PASY";
     if (base == MAP_FAILED) [self fail:0xE2];
 
     gpu_canary_t *c = (gpu_canary_t *)base;
+
+    /*
+     * Death proof: hold an exclusive flock for the life of this process.
+     * The host cannot take the lock until the kernel closes our fds at exit,
+     * so "host acquired the lock" means this extension task is gone.
+     */
+    NSString *lockPath = [[dir URLByAppendingPathComponent:@"gpu_canary.lock"] path];
+    int lockFd = open(lockPath.UTF8String, O_CREAT | O_RDWR, 0644);
+    if (lockFd < 0) {
+        gpu_canary_store(c, 7, 0xD1);
+        [self fail:0xD1];
+    }
+    if (flock(lockFd, LOCK_EX) != 0) {
+        gpu_canary_store(c, 7, 0xD2);
+        [self fail:0xD2];
+    }
+
+    gpu_canary_store(c, 8, (uint32_t)getpid());
     gpu_canary_store(c, 6, 1); /* helper_ready */
 
     id<MTLDevice> dev = MTLCreateSystemDefaultDevice();

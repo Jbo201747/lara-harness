@@ -33,12 +33,12 @@ void gpu_canary_reset(void *base) {
 }
 
 uint32_t gpu_canary_get(void *base, int idx) {
-    if (!base || idx < 0 || idx > 7) return 0;
+    if (!base || idx < 0 || idx > 9) return 0;
     return gpu_canary_load((const gpu_canary_t *)base, idx);
 }
 
 void gpu_canary_set(void *base, int idx, uint32_t v) {
-    if (!base || idx < 0 || idx > 7) return;
+    if (!base || idx < 0 || idx > 9) return;
     gpu_canary_store((gpu_canary_t *)base, idx, v);
 }
 

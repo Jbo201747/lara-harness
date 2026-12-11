@@ -328,6 +328,15 @@ final class GPURaceHarness: ObservableObject {
         gpu_canary_reset(base)
         emit("shared \(path)")
 
+        let lockPath = appGroupLockFile()
+        let lockFd: Int32
+        if let lp = lockPath {
+            lockFd = lp.withCString { open($0, O_CREAT | O_RDWR, 0o644) }
+        } else {
+            lockFd = -1
+        }
+        emit("lock \(lockPath ?? "unavailable") fd=\(lockFd)")
+
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             guard let scene = UIApplication.shared.connectedScenes
@@ -353,20 +362,37 @@ final class GPURaceHarness: ObservableObject {
                 if gpu_canary_get(base, 5) != 0 { submitted = true; break }
                 usleep(10_000)
             }
-            self.emit("submitted=\(submitted ? 1 : 0) helper_ready=\(gpu_canary_get(base, 6))")
+            self.emit("submitted=\(submitted ? 1 : 0) helper_ready=\(gpu_canary_get(base, 6)) pid=\(gpu_canary_get(base, 8))")
             if !submitted {
                 self.emit("VERDICT: INVALID — extension never submitted (was GPU Canary tapped?)")
+                if lockFd >= 0 { close(lockFd) }
                 gpu_canary_unmap(base)
                 DispatchQueue.main.async { self.running = false }
                 return
             }
 
-            // The extension _exit()s immediately after commit. Give the task
-            // teardown (and therefore the UAT context removal) time to land.
-            usleep(800_000)
+            // The extension holds an exclusive flock for its whole life. The
+            // kernel drops it when the task exits, so taking the lock here is
+            // proof the extension process is gone before `go` is written.
+            var dead = false
+            if lockFd >= 0 {
+                let lockStart = self.nowNs()
+                while self.nowNs() - lockStart < 10_000_000_000 {
+                    if flock(lockFd, LOCK_EX | LOCK_NB) == 0 { dead = true; break }
+                    usleep(5_000)
+                }
+                self.emit("lock released=\(dead ? 1 : 0) +\(self.ms(self.nowNs() - lockStart)) ms after submitted")
+            }
+            if dead {
+                usleep(400_000) // task teardown / UAT context removal grace
+            } else {
+                self.emit("WARN: lock not observed; falling back to 0.8s")
+                usleep(800_000)
+            }
+
             let goNs = self.nowNs()
             gpu_canary_set(base, 1, 1)
-            self.emit("go set +0.8s after submitted")
+            self.emit("go set")
 
             var marker = false
             while self.nowNs() - goNs < 10_000_000_000 {
@@ -390,9 +416,18 @@ final class GPURaceHarness: ObservableObject {
             } else {
                 self.emit("VERDICT: NO LATE WRITE — translation was gone or the driver quiesced the context")
             }
+            if lockFd >= 0 { close(lockFd) }
             gpu_canary_unmap(base)
             DispatchQueue.main.async { self.running = false }
         }
+    }
+
+    private func appGroupLockFile() -> String? {
+        guard let dir = FileManager.default.containerURL(
+            forSecurityApplicationGroupIdentifier: "group.com.roooot.lara.AMZ9N7PASY") else {
+            return nil
+        }
+        return dir.appendingPathComponent("gpu_canary.lock").path
     }
 
     private func appGroupFile() -> String? {

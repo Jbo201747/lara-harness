@@ -29,6 +29,9 @@ typedef struct {
     _Atomic uint32_t helper_ready;
     _Atomic uint32_t helper_exit;
 
+    _Atomic uint32_t pid;
+    _Atomic uint32_t reserved2;
+
     uint64_t submit_ts;
     uint64_t death_ts;
     uint64_t go_ts;

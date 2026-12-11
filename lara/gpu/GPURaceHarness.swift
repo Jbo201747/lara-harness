@@ -438,6 +438,10 @@ final class GPURaceHarness: ObservableObject {
     // so a miss points at in-flight page retention rather than allocator.
     func runUAFB12() { runUAF(mode: 4) }
 
+    // B1.3: file target kept and mapped after done, to see whether the GPU
+    // target write landed at all (translation survived / page retained).
+    func runUAFB13() { runUAF(mode: 5) }
+
     private func runUAF(mode: UInt32) {
         guard !running else { return }
         running = true
@@ -473,7 +477,7 @@ final class GPURaceHarness: ObservableObject {
             gpu_canary_reset(tb)
             sharedTarget = tb
             emit("target \(tp) shared")
-        } else if mode == 3 {
+        } else if mode == 3 || mode == 5 {
             guard let tp = appGroupTargetFile() else {
                 emit("ERROR: no target path")
                 gpu_canary_unmap(gate); running = false; return
@@ -484,7 +488,7 @@ final class GPURaceHarness: ObservableObject {
                 gpu_canary_unmap(gate); running = false; return
             }
             fileTargetPath = tp
-            emit("target \(tp) file (host unmapped; will unlink)")
+            emit("target \(tp) file (host unmapped)")
         } else {
             emit("target anonymous; freed at client death")
         }
@@ -629,6 +633,24 @@ final class GPURaceHarness: ObservableObject {
                 } else {
                     self.emit("VERDICT: NO UAF MARKER — target pages retained/pinned or not reused")
                 }
+            } else if mode == 5 {
+                var t0: UInt32 = 0
+                var t1: UInt32 = 0
+                if let tp = fileTargetPath {
+                    (t0, t1) = readTargetWords(tp)
+                    unlink(tp)
+                }
+                let ready = gpu_canary_get(gate, 2)
+                self.emit("RESULT started=\(started) done=\(done) timeout=\(timeout) helper_exit=\(exitCode) target_ready=0x\(String(ready, radix: 16)) target0=0x\(String(t0, radix: 16)) target1=0x\(String(t1, radix: 16))")
+                if t0 == 0xdeadbeef {
+                    self.emit("VERDICT: TARGET WRITE LANDED — translation survived; page retained (not freed/reused)")
+                } else if t1 == 0xC0FFEE11 {
+                    self.emit("VERDICT: TARGET READABLE BUT GPU WRITE MISSING — client-only target translation lost")
+                } else if done == 0 {
+                    self.emit("VERDICT: INCONCLUSIVE — kernel did not complete")
+                } else {
+                    self.emit("VERDICT: NO TARGET WRITE — translation lost or page invalidated")
+                }
             } else {
                 var found = false
                 var foundAt = -1
@@ -660,6 +682,24 @@ final class GPURaceHarness: ObservableObject {
             gpu_canary_unmap(gate)
             DispatchQueue.main.async { self.running = false }
         }
+    }
+
+    private func readTargetWords(_ path: String) -> (UInt32, UInt32) {
+        var w0: UInt32 = 0
+        var w1: UInt32 = 0
+        path.withCString { p in
+            let fd = open(p, O_RDONLY)
+            if fd < 0 { return }
+            let m = mmap(nil, Int(GPU_CANARY_BYTES), PROT_READ, MAP_SHARED, fd, 0)
+            close(fd)
+            if let m = m, m != MAP_FAILED {
+                let words = m.bindMemory(to: UInt32.self, capacity: Int(GPU_CANARY_BYTES) / 4)
+                w0 = words[0]
+                w1 = words[1]
+                munmap(m, Int(GPU_CANARY_BYTES))
+            }
+        }
+        return (w0, w1)
     }
 
     private func createTargetFile(_ path: String) -> Bool {

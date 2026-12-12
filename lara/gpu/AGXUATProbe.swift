@@ -98,8 +98,8 @@ final class AGXUATProbe {
             return
         }
 
-        let kernbase = ds_get_kernel_base()
-        let slide = ds_get_kernel_slide()
+        let kernbase = laramgr.shared.kernbase != 0 ? laramgr.shared.kernbase : ds_get_kernel_base()
+        let slide = laramgr.shared.kernslide != 0 ? laramgr.shared.kernslide : ds_get_kernel_slide()
         emit(String(format: "kernbase=0x%llx slide=0x%llx", kernbase, slide))
 
         guard let dev = MTLCreateSystemDefaultDevice() else {
@@ -342,16 +342,32 @@ final class AGXUATProbe {
             emit("\(label): no ipc_space found in task+0x280..0x480")
             return 0
         }
-        let entry = table &+ index &* UInt64(sizeof_ipc_entry)
-        let object = canonicalize(kread64(entry &+ UInt64(off_ipc_entry_ie_object)))
-        guard isKernelPtr(object) else {
-            emit(String(format: "%@: bad ipc_entry object=0x%llx (index=0x%llx)", label, object, index))
-            return 0
+        var dump = ""
+        var dk: UInt64 = 0
+        while dk < 0x40 {
+            dump += String(format: " %llx", kread64(table &+ dk))
+            dk += 8
         }
-        let kobject = canonicalize(kread64(object &+ UInt64(off_ipc_port_ip_kobject)))
-        emit(String(format: "%@: entry=0x%llx object=0x%llx kobject=0x%llx",
-                    label, entry, object, kobject))
-        return kobject
+        emit("\(label): table[0..0x40]:\(dump)")
+
+        // is_table may point at a typed-array header; try the entries at a
+        // range of small offsets and accept the first resolved ipc_port.
+        var base: UInt64 = 0
+        while base <= 0x80 {
+            let entry = table &+ base &+ index &* UInt64(sizeof_ipc_entry)
+            let object = canonicalize(kread64(entry &+ UInt64(off_ipc_entry_ie_object))) & ~0x7
+            if isKernelPtr(object) {
+                let kobject = canonicalize(kread64(object &+ UInt64(off_ipc_port_ip_kobject))) & ~0x7
+                emit(String(format: "%@: base+0x%llx entry=0x%llx object=0x%llx kobj=0x%llx",
+                            label, base, entry, object, kobject))
+                if isKernelPtr(kobject) {
+                    return kobject
+                }
+            }
+            base += 8
+        }
+        emit("\(label): no valid ipc_entry for index 0x\(String(index, radix: 16))")
+        return 0
     }
 
     /// Strip a PAC/SMR signature and sign-extend the 48-bit address. Kernel

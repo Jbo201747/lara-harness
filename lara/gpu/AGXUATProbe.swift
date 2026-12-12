@@ -69,6 +69,9 @@ final class AGXUATProbe {
         var mapped: Bool { pte != dummy && outPA != 0 }
     }
 
+    // Temporary: only dump task-struct fields; never dereference them.
+    private let diagnosticsOnly = true
+
     private let emit: (String) -> Void
 
     private typealias IOServiceMatchingFn = @convention(c) (UnsafePointer<CChar>) -> UnsafeMutableRawPointer?
@@ -149,6 +152,13 @@ final class AGXUATProbe {
         emit(String(format: "expected vptr masked=0x%llx", expected))
         let flagAddr = K.featureFlag &+ slide
         emit(String(format: "feature flag @0x%llx = 0x%02x", flagAddr, UInt32(kread8(flagAddr))))
+
+
+        if diagnosticsOnly {
+            dumpTaskFields()
+            emit("DIAG: done")
+            return
+        }
 
         let globalAddr = K.translatorSingleton &+ slide
         let singleton = kread64(globalAddr)
@@ -239,6 +249,24 @@ final class AGXUATProbe {
         emit(String(format: "%@: obj=0x%llx vptr=0x%llx masked=0x%llx %@",
                     label, obj, raw, masked, masked == expected ? "MATCH" : "MISMATCH"))
         return masked == expected ? obj : nil
+    }
+
+    private func dumpTaskFields() {
+        let task = ds_get_our_task()
+        emit(String(format: "TASKDIAG task=0x%llx vm_min=0x%llx vm_max=0x%llx",
+                    task, VM_MIN_KERNEL_ADDRESS, VM_MAX_KERNEL_ADDRESS))
+        guard isKernelPtr(task) else {
+            emit("TASKDIAG: task not in kernel range")
+            return
+        }
+        var off: UInt64 = 0x2c0
+        while off <= 0x360 {
+            let raw = kread64(task &+ off)
+            let canon = canonicalize(raw)
+            emit(String(format: "TASKDIAG +0x%03llx raw=0x%016llx canon=0x%016llx %@",
+                        off, raw, canon, isKernelPtr(canon) ? "KERNEL" : ""))
+            off += 8
+        }
     }
 
     private func locateViaIOKit(expected: UInt64) -> UInt64? {

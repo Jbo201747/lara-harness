@@ -58,7 +58,7 @@ final class AGXUATProbe {
         // The four kernel-mapped 16 KB hardware regions, set by IOUAT::init:
         // +0x08 gfx-shared, +0x10 gfx-shared-l2, +0x18 TTBAT/gpu-region,
         // +0x20 gfx-handoff. The relocations are +0xbb8..+0xbd0 from 0xaa4a000.
-        static let uatRegionGlobals: UInt64  = 0xfffffff00aa4a0bb8
+        static let uatRegionGlobals: UInt64  = 0xfffffff00aa4abb8
         static let iouatOffPPLState: UInt64  = 0x20
         static let iouatOffLock: UInt64      = 0x28
         static let iouatOffFlags: UInt64     = 0x30

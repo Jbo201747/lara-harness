@@ -59,6 +59,10 @@ final class AGXUATProbe {
         // +0x08 gfx-shared, +0x10 gfx-shared-l2, +0x18 TTBAT/gpu-region,
         // +0x20 gfx-handoff. The relocations are +0xbb8..+0xbd0 from 0xaa4a000.
         static let uatRegionGlobals: UInt64  = 0xfffffff00aa4abb8
+        // `uat_get_ptep` converts a table physical address to a kernel VA with
+        // the range table at [0xfffffff007aec888]. Entries are 0x18 bytes:
+        //   +0x00 u64 start_pa, +0x08 u64 virt, +0x10 u32 pages
+        static let uatPhysRangeGlobal: UInt64 = 0xfffffff007aec888
         static let iouatOffPPLState: UInt64  = 0x20
         static let iouatOffLock: UInt64      = 0x28
         static let iouatOffFlags: UInt64     = 0x30
@@ -185,6 +189,7 @@ final class AGXUATProbe {
             dumpTaskFields()
             agxTransport()
             agxObjectGraph(vaA: vaA, vaB: vaB)
+            agxUATWalk(vaA: vaA, vaB: vaB)
             emit("DIAG: done")
             return
         }
@@ -427,7 +432,7 @@ final class AGXUATProbe {
         }
 
         // 4) index math for the known GPU VAs
-        for (tag, va) in [("A", vaA), ("B", vaB), ("F1", UInt64(0x1_5000_0000))] {
+        for (tag, va) in [("A", vaA), ("B", vaB), ("F1", UInt64(0x15_0000_0000))] {
             if va == 0 { continue }
             let ttbr = (va >> 39) & 1
             let pc = (va >> 36) & 7
@@ -436,6 +441,100 @@ final class AGXUATProbe {
             emit(String(format: "OBJ: %@ va=0x%llx ttbr=%llu pc=%llu pd=%llu pt=%llu",
                         tag, va, ttbr, pc, pd, pt))
         }
+    }
+
+    private struct PhysRange {
+        var start: UInt64
+        var virt: UInt64
+        var pages: UInt64
+    }
+
+    /// Read-only UAT walk. Uses the kernel's own physical→virtual range table
+    /// (`[0xfffffff007aec888]`) to map L1/L2/L3 table PAs to kernel VAs, then
+    /// walks the TTBR0 chain for the Metal buffer VAs in every live context.
+    /// No writes.
+    private func agxUATWalk(vaA: UInt64, vaB: UInt64) {
+        let slide = laramgr.shared.kernslide != 0 ? laramgr.shared.kernslide : ds_get_kernel_slide()
+        emit("UATWALK: start")
+
+        let gp = K.uatPhysRangeGlobal &+ slide
+        let rt = kread64(gp)
+        emit(String(format: "UATWALK: range table global @0x%llx = 0x%llx", gp, rt))
+        var ranges: [PhysRange] = []
+        if isKernelPtr(rt) {
+            dumpWords(rt, 0x100, label: "UATWALK.rangetab")
+            var off = 0
+            while off < 0x100 && ranges.count < 16 {
+                let start = kread64(rt &+ UInt64(off))
+                let virt = kread64(rt &+ UInt64(off + 8))
+                let pages = UInt64(kread32(rt &+ UInt64(off + 0x10)))
+                if start == 0 && virt == 0 && pages == 0 { break }
+                if pages != 0 && pages < 0x100000 && start != 0 {
+                    emit(String(format: "UATWALK: range start=0x%llx virt=0x%llx pages=0x%llx span=0x%llx",
+                                start, virt, pages, pages << 14))
+                    if isKernelPtr(virt) {
+                        ranges.append(PhysRange(start: start, virt: virt, pages: pages))
+                    }
+                }
+                off += 0x18
+            }
+        } else {
+            emit("UATWALK: range table pointer not kernel")
+        }
+
+        let tb = kread64(K.uatRegionGlobals &+ slide &+ 0x10)
+        emit(String(format: "UATWALK: TTBAT va=0x%llx", tb))
+        guard isKernelPtr(tb) else { emit("UATWALK: TTBAT not kernel"); emit("UATWALK: done"); return }
+
+        for ctx in 0..<64 {
+            let t0 = kread64(tb &+ UInt64(ctx * 16))
+            let t1 = kread64(tb &+ UInt64(ctx * 16 + 8))
+            if t0 == 0 && t1 == 0 { continue }
+            let base0 = t0 & 0x0000_ffff_ffff_fffe
+            let asid = (t0 >> 48) & 0xffff
+            emit(String(format: "UATWALK: ctx%d ttbr0=0x%llx asid=%llu base=0x%llx ttbr1=0x%llx",
+                        ctx, t0, asid, base0, t1))
+            guard let l1 = pa2va(base0, ranges) else { continue }
+            for (tag, va) in [("A", vaA), ("B", vaB)] {
+                if va == 0 { continue }
+                let pc = (va >> 36) & 7
+                let pd = (va >> 25) & 0x7ff
+                let pt = (va >> 14) & 0x7ff
+                let l1e = kread64(l1 &+ (pc &* 8))
+                emit(String(format: "UATWALK: ctx%d %@ l1[%llu]=0x%llx", ctx, tag, pc, l1e))
+                guard (l1e & 1) != 0 else { continue }
+                let pa1 = l1e & 0x0000_ffff_ffff_c000
+                guard let l2 = pa2va(pa1, ranges) else {
+                    emit(String(format: "UATWALK: ctx%d %@ L2 pa=0x%llx not in table", ctx, tag, pa1))
+                    continue
+                }
+                let l2e = kread64(l2 &+ (pd &* 8))
+                emit(String(format: "UATWALK: ctx%d %@ l2[%llu]=0x%llx", ctx, tag, pd, l2e))
+                guard (l2e & 1) != 0 else { continue }
+                let pa2 = l2e & 0x0000_ffff_ffff_c000
+                guard let l3 = pa2va(pa2, ranges) else {
+                    emit(String(format: "UATWALK: ctx%d %@ L3 pa=0x%llx not in table", ctx, tag, pa2))
+                    continue
+                }
+                let pte = kread64(l3 &+ (pt &* 8))
+                let pa = pte & 0x0000_ffff_ffff_c000
+                emit(String(format: "UATWALK: ctx%d %@ pt=%llu l3=0x%llx pte=0x%llx valid=%llu outPA=0x%llx",
+                            ctx, tag, pt, l3, pte, pte & 1, pa))
+            }
+        }
+        emit("UATWALK: done")
+    }
+
+    private func pa2va(_ pa: UInt64, _ ranges: [PhysRange]) -> UInt64? {
+        if pa == 0 { return nil }
+        for r in ranges {
+            let span = r.pages << 14
+            if pa >= r.start && pa < r.start &+ span {
+                let va = r.virt &+ (pa - r.start)
+                return isKernelPtr(va) ? va : nil
+            }
+        }
+        return nil
     }
 
     private func expectedTranslator(_ slide: UInt64) -> UInt64 {

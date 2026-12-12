@@ -289,6 +289,8 @@ final class AGXUATProbe {
                     let entryBase = canonicalize(kread64(table &+ 8)) & ~0x7
                     emit(String(format: "%@: table(space+0x%llx)=0x%llx t0=0x%llx base=0x%llx",
                                 name, toff, table, t0, entryBase))
+                    // The real table header points back at space+0x40.
+                    guard t0 == (space &+ 0x40) else { continue }
                     var bases: [UInt64] = [table]
                     if isKernelPtr(entryBase) && entryBase != table {
                         bases.append(entryBase)
@@ -441,7 +443,13 @@ final class AGXUATProbe {
     }
 
     private func isKernelPtr(_ value: UInt64) -> Bool {
-        value != 0 && (value & 0xffff_0000_0000_0000) == 0xffff_0000_0000_0000
+        guard value != 0 else { return false }
+        // Real kernel VA bounds; the old "top 16 bits == 0xffff" check let
+        // PAC'd garbage such as 0xffffa519ed0a920e through and panicked in
+        // copy_validate_kernel_addr.
+        let lo = VM_MIN_KERNEL_ADDRESS != 0 ? VM_MIN_KERNEL_ADDRESS : 0xffffffdc00000000
+        let hi = VM_MAX_KERNEL_ADDRESS != 0 ? VM_MAX_KERNEL_ADDRESS : 0xfffffffbffffffff
+        return value >= lo && value <= hi
     }
 
     private func hex(_ value: UInt64) -> String {

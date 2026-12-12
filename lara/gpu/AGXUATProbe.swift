@@ -254,120 +254,124 @@ final class AGXUATProbe {
             let service = ioServiceGetMatchingService?(0, matching) ?? 0
             emit(String(format: "IOKit %@: service=0x%x", name, service))
             guard service != 0 else { continue }
-            let kobj = resolvePort(service, label: name)
-            emit(String(format: "IOKit %@: kobj=0x%llx", name, kobj))
-            guard isKernelPtr(kobj) else { continue }
-            let holder = canonicalize(kread64(kobj &+ K.acceleratorHolderOff))
-            emit(String(format: "IOKit %@: holder(+0x2e8)=0x%llx", name, holder))
-            if isKernelPtr(holder) {
-                let inner = canonicalize(kread64(holder &+ K.holderTranslatorOff))
-                if let t = validateTranslator(inner, expected: expected,
-                                              label: "IOKit \(name) holder+0x18") {
-                    return t
-                }
-                if let t = validateTranslator(holder, expected: expected,
-                                              label: "IOKit \(name) holder") {
-                    return t
-                }
-            }
-            if let t = validateTranslator(kobj, expected: expected, label: "IOKit \(name) kobj") {
+            if let t = resolveService(name: name, service: service, expected: expected) {
                 return t
             }
         }
         return nil
     }
 
-    private func resolvePort(_ name: UInt32, label: String) -> UInt64 {
-        emit(String(format: "%@: ipc offs task=0x%x table=0x%x obj=0x%x kobj=0x%x size=0x%x",
-                    label, off_task_itk_space, off_ipc_space_is_table,
-                    off_ipc_entry_ie_object, off_ipc_port_ip_kobject,
-                    sizeof_ipc_entry))
+    /// Resolve a service port to its ipc_entry using the kernel's own
+    /// generation invariant, then walk the port's kobject candidate fields.
+    private func resolveService(name: String, service: UInt32, expected: UInt64) -> UInt64? {
+        guard let space = findIPCSpace() else {
+            emit("\(name): no ipc_space")
+            return nil
+        }
+        let index = UInt64(service >> 8)
+        let gen = (UInt32(service & 0xff) << 24)
+        let expectedGen = (gen & 0xfc000000) | 0x03000000
+        emit(String(format: "%@: space=0x%llx index=0x%llx expectedGen=0x%x",
+                    name, space, index, expectedGen))
 
-        // Preferred: the kernel returns ip_kobject for a port name directly.
-        if loadMachPortKobject(), let fn = machPortKobject {
-            var type: UInt32 = 0
-            var object: UInt64 = 0
-            let kr = fn(mach_task_self_, name, &type, &object)
-            emit(String(format: "%@: mach_port_kobject kr=%d type=0x%x object=0x%llx",
-                        label, kr, type, object))
-            if kr == 0 && isKernelPtr(object) {
-                return object
+        for toff in [UInt64(0x48), 0x40, 0x50] {
+            let table = canonicalize(kread64(space &+ toff)) & ~0x7
+            guard isKernelPtr(table), !(table >= space && table < space &+ 0x400) else {
+                continue
+            }
+            let t0 = canonicalize(kread64(table))
+            emit(String(format: "%@: table(space+0x%llx)=0x%llx t0=0x%llx",
+                        name, toff, table, t0))
+            for stride in [UInt64(sizeof_ipc_entry), 0x20] {
+                var base: UInt64 = 0
+                while base <= 0x100 {
+                    let entry = table &+ base &+ index &* stride
+                    let bits = kread32(entry &+ 8)
+                    let bitsGen = (bits & 0xfc000000) | 0x03000000
+                    if bitsGen == expectedGen && (bits & 0x001f0000) != 0 {
+                        emit(String(format: "%@: ENTRY tableOff=0x%llx stride=0x%llx base=0x%llx entry=0x%llx bits=0x%x",
+                                    name, toff, stride, base, entry, bits))
+                        let port = canonicalize(kread64(entry)) & ~0x7
+                        if let t = resolvePortObject(port, expected: expected, label: name) {
+                            return t
+                        }
+                    }
+                    base += 8
+                }
             }
         }
+        emit("\(name): no entry matching generation 0x\(String(expectedGen, radix: 16))")
+        return nil
+    }
 
-        // Modern XNU has no radix tree here: MACH_PORT_INDEX(name) = name >> 8
-        // (the low byte is the generation), and is_table[index] is the entry.
-        let index = UInt64(name >> 8)
-        guard index != 0, index < 0x1000000 else {
-            emit(String(format: "%@: bad port index 0x%llx (name=0x%x)", label, index, name))
-            return 0
-        }
-        guard off_task_itk_space != 0, off_ipc_space_is_table != 0,
-              off_ipc_port_ip_kobject != 0, sizeof_ipc_entry != 0 else {
-            emit("\(label): IPC offsets not initialized")
-            return 0
-        }
+    private func findIPCSpace() -> UInt64? {
         let task = ds_get_our_task()
         guard isKernelPtr(task) else {
-            emit("\(label): bad task")
-            return 0
+            emit("bad task")
+            return nil
         }
-        emit(String(format: "%@: task=0x%llx", label, task))
+        emit(String(format: "task=0x%llx", task))
+        if checkIPCSpace(canonicalize(kread64(task &+ UInt64(off_task_itk_space))), task: task) != nil {
+            return canonicalize(kread64(task &+ UInt64(off_task_itk_space)))
+        }
+        var off: UInt64 = 0x280
+        while off <= 0x480 {
+            if off != UInt64(off_task_itk_space) {
+                let p = canonicalize(kread64(task &+ off))
+                if checkIPCSpace(p, task: task) != nil {
+                    emit(String(format: "ipc_space=0x%llx at task+0x%llx", p, off))
+                    return p
+                }
+            }
+            off += 8
+        }
+        return nil
+    }
 
-        var space: UInt64 = 0
-        var table: UInt64 = 0
-        let primary = canonicalize(kread64(task &+ UInt64(off_task_itk_space)))
-        if let t = validateIPCSpace(primary, task: task) {
-            space = primary
-            table = t
-        } else {
-            emit(String(format: "%@: task+0x%x=0x%llx not ipc_space; scanning",
-                        label, off_task_itk_space, primary))
-            var off: UInt64 = 0x280
-            while off <= 0x480 {
-                if off != UInt64(off_task_itk_space) {
-                    let p = canonicalize(kread64(task &+ off))
-                    if let t = validateIPCSpace(p, task: task) {
-                        space = p
-                        table = t
-                        emit(String(format: "%@: ipc_space=0x%llx at task+0x%llx",
-                                    label, p, off))
-                        break
+    /// ipc_space self-references its task and has a separate is_table at +0x48.
+    private func checkIPCSpace(_ space: UInt64, task: UInt64) -> UInt64? {
+        guard isKernelPtr(space) else { return nil }
+        var selfRef = false
+        var k: UInt64 = 0
+        while k < 0x100 {
+            if canonicalize(kread64(space &+ k)) == task {
+                selfRef = true
+                break
+            }
+            k += 8
+        }
+        guard selfRef else { return nil }
+        let table = canonicalize(kread64(space &+ UInt64(off_ipc_space_is_table))) & ~0x7
+        guard isKernelPtr(table), !(table >= space && table < space &+ 0x400) else {
+            return nil
+        }
+        return space
+    }
+
+    /// The ipc_entry points at an ipc_port; try the handful of kobject offsets
+    /// and require the target to validate as AGXUnifiedAddressTranslator.
+    private func resolvePortObject(_ port: UInt64, expected: UInt64, label: String) -> UInt64? {
+        guard isKernelPtr(port) else { return nil }
+        var off: UInt64 = 0x40
+        while off <= 0x78 {
+            let kp = canonicalize(kread64(port &+ off)) & ~0x7
+            if isKernelPtr(kp) {
+                emit(String(format: "%@: port+0x%llx -> 0x%llx", label, off, kp))
+                let holder = canonicalize(kread64(kp &+ K.acceleratorHolderOff))
+                if isKernelPtr(holder) {
+                    let inner = canonicalize(kread64(holder &+ K.holderTranslatorOff))
+                    if let t = validateTranslator(inner, expected: expected,
+                                                  label: "\(label) holder+0x18") {
+                        return t
                     }
                 }
-                off += 8
-            }
-        }
-        guard space != 0, table != 0 else {
-            emit("\(label): no ipc_space found in task+0x280..0x480")
-            return 0
-        }
-        var dump = ""
-        var dk: UInt64 = 0
-        while dk < 0x40 {
-            dump += String(format: " %llx", kread64(table &+ dk))
-            dk += 8
-        }
-        emit("\(label): table[0..0x40]:\(dump)")
-
-        // is_table may point at a typed-array header; try the entries at a
-        // range of small offsets and accept the first resolved ipc_port.
-        var base: UInt64 = 0
-        while base <= 0x80 {
-            let entry = table &+ base &+ index &* UInt64(sizeof_ipc_entry)
-            let object = canonicalize(kread64(entry &+ UInt64(off_ipc_entry_ie_object))) & ~0x7
-            if isKernelPtr(object) {
-                let kobject = canonicalize(kread64(object &+ UInt64(off_ipc_port_ip_kobject))) & ~0x7
-                emit(String(format: "%@: base+0x%llx entry=0x%llx object=0x%llx kobj=0x%llx",
-                            label, base, entry, object, kobject))
-                if isKernelPtr(kobject) {
-                    return kobject
+                if let t = validateTranslator(kp, expected: expected, label: "\(label) kobj") {
+                    return t
                 }
             }
-            base += 8
+            off += 8
         }
-        emit("\(label): no valid ipc_entry for index 0x\(String(index, radix: 16))")
-        return 0
+        return nil
     }
 
     /// Strip a PAC/SMR signature and sign-extend the 48-bit address. Kernel

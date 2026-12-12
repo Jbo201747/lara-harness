@@ -26,6 +26,23 @@ final class GPURaceHarness: ObservableObject {
         }
     }
 
+    // Read-only AGXUAT page-table probe: locate the live
+    // AGXUnifiedAddressTranslator and dump the L1/L2/L3/PTE for two 16 KB
+    // Metal buffers. Never writes a PTE.
+    func runAGXUATProbe() {
+        guard !running else { return }
+        running = true
+        lines.removeAll()
+        work.async { [weak self] in
+            guard let self else { return }
+            AGXUATProbe(emit: { [weak self] line in
+                guard let self else { return }
+                self.emit(line)
+            }).run()
+            DispatchQueue.main.async { self.running = false }
+        }
+    }
+
     func sanity() {
         guard !running else { return }
         running = true

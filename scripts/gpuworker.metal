@@ -33,6 +33,17 @@ kernel void canary(device atomic_uint *h [[buffer(0)]],
 }
 
 /*
+ * Read-only AGXUAT probe: force the driver to map/own this buffer's GPU VA and
+ * write a marker so a CPU read-back shows the GPU actually walked it. Used only
+ * to establish residency before reading the L3 PTE; it does not depend on the
+ * UAT race.
+ */
+kernel void agxuat_touch(device uint *p [[buffer(0)]],
+                         constant uint &v [[buffer(1)]]) {
+    p[0] = v;
+}
+
+/*
  * Split gate/target UAF probe.
  *
  * g is the live app-group gate page (0 started, 1 go, 3 done, 4 timeout).

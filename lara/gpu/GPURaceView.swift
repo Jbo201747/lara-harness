@@ -51,12 +51,17 @@ struct GPURaceView: View {
                 }
                 .disabled(harness.running)
 
+                Button(harness.running ? "Running…" : "AGXUAT probe (read-only)") {
+                    harness.runAGXUATProbe()
+                }
+                .disabled(harness.running)
+
                 Button("GPU sanity (in-process)") {
                     harness.sanity()
                 }
                 .disabled(harness.running)
             } footer: {
-                Text("B0: split shared pages. B1: anon target, 64 MB pool. B1.1: file target + 16 KB chunks. B1.2: anon + 16 KB chunks. B1.3: target read-back. B4: unretained command buffer. B5: retained gate, target via argument buffer; the client waits for started, then frees the target. A marker in a post-death chunk is the write-after-free result.")
+                Text("B0: split shared pages. B1: anon target, 64 MB pool. B1.1: file target + 16 KB chunks. B1.2: anon + 16 KB chunks. B1.3: target read-back. B4: unretained command buffer. B5: retained gate, target via argument buffer; the client waits for started, then frees the target. A marker in a post-death chunk is the write-after-free result. AGXUAT probe: read-only dump of the live translator's L1/L2/L3 PTE for two buffers; it never writes a PTE.")
                     .font(.footnote)
             }
 

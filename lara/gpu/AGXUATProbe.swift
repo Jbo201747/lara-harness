@@ -275,8 +275,8 @@ final class AGXUATProbe {
         emit(String(format: "%@: task=0x%llx index=0x%llx expectedGen=0x%x",
                     name, task, index, expectedGen))
 
-        var spaceOff: UInt64 = 0x2e0
-        while spaceOff <= 0x380 {
+        var spaceOff: UInt64 = 0x2f0
+        while spaceOff <= 0x340 {
             let space = canonicalize(kread64(task &+ spaceOff))
             if checkIPCSpace(space, task: task) != nil {
                 emit(String(format: "%@: candidate space=0x%llx at task+0x%llx",
@@ -325,16 +325,8 @@ final class AGXUATProbe {
     /// ipc_space self-references its task and has a separate is_table at +0x48.
     private func checkIPCSpace(_ space: UInt64, task: UInt64) -> UInt64? {
         guard isKernelPtr(space) else { return nil }
-        var selfRef = false
-        var k: UInt64 = 0
-        while k < 0x100 {
-            if canonicalize(kread64(space &+ k)) == task {
-                selfRef = true
-                break
-            }
-            k += 8
-        }
-        guard selfRef else { return nil }
+        // ipc_space layout: is_table at +0x48, is_task immediately after at +0x50.
+        guard canonicalize(kread64(space &+ 0x50)) == task else { return nil }
         let table = canonicalize(kread64(space &+ UInt64(off_ipc_space_is_table))) & ~0x7
         guard isKernelPtr(table), !(table >= space && table < space &+ 0x400) else {
             return nil

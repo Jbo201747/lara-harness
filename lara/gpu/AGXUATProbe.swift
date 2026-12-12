@@ -295,8 +295,11 @@ final class AGXUATProbe {
         var k: UInt64 = 0
         while k < 0x80 { d += String(format: " %llx", kread64(space &+ k)); k += 8 }
         emit("DIAG: space[0..0x80]:\(d)")
-        let table = canonicalize(kread64(space &+ UInt64(off_ipc_space_is_table))) & ~0x7
-        emit(String(format: "DIAG: table(space+0x%x)=0x%llx", off_ipc_space_is_table, table))
+        // is_table is PAC'd/SMR with the same low-32 preservation; the high 32
+        // bits are the ipc_space zone prefix.
+        let tableRaw = kread64(space &+ UInt64(off_ipc_space_is_table))
+        let table = (space & 0xffffffff00000000) | (tableRaw & 0xffffffff & ~0x7)
+        emit(String(format: "DIAG: is_table raw=0x%llx reconstructed=0x%llx", tableRaw, table))
         guard isKernelPtr(table) else { emit("DIAG: table not kernel"); return }
         d = ""; k = 0
         while k < 0x40 { d += String(format: " %llx", kread64(table &+ k)); k += 8 }

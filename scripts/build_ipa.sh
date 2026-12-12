@@ -19,7 +19,7 @@ xcodebuild \
   CODE_SIGN_ENTITLEMENTS="Config/lara.entitlements" \
   OTHER_LDFLAGS="-framework IOKit" \
   archive \
-  -archivePath "$PWD/build/lara.xcarchive" 2>&1 | xcpretty
+  -archivePath "$PWD/build/lara.xcarchive" 2>&1 | tee "$PWD/build/xcodebuild.log" | xcpretty
 
 APP_PATH="$PWD/build/lara.xcarchive/Products/Applications/lara.app"
 if [ ! -d "$APP_PATH" ]; then

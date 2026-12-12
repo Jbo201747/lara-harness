@@ -440,6 +440,10 @@ final class AGXUATProbe {
         ds_kread64(address)
     }
 
+    private func kread32(_ address: UInt64) -> UInt32 {
+        ds_kread32(address)
+    }
+
     private func kread8(_ address: UInt64) -> UInt8 {
         ds_kread8(address)
     }

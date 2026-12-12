@@ -257,10 +257,10 @@ final class AGXUATProbe {
             let kobj = resolvePort(service, label: name)
             emit(String(format: "IOKit %@: kobj=0x%llx", name, kobj))
             guard isKernelPtr(kobj) else { continue }
-            let holder = kread64(kobj &+ K.acceleratorHolderOff)
+            let holder = canonicalize(kread64(kobj &+ K.acceleratorHolderOff))
             emit(String(format: "IOKit %@: holder(+0x2e8)=0x%llx", name, holder))
             if isKernelPtr(holder) {
-                let inner = kread64(holder &+ K.holderTranslatorOff)
+                let inner = canonicalize(kread64(holder &+ K.holderTranslatorOff))
                 if let t = validateTranslator(inner, expected: expected,
                                               label: "IOKit \(name) holder+0x18") {
                     return t
@@ -312,23 +312,36 @@ final class AGXUATProbe {
             emit("\(label): bad task")
             return 0
         }
-        let space = kread64(task &+ UInt64(off_task_itk_space))
+        let space = canonicalize(kread64(task &+ UInt64(off_task_itk_space)))
         guard isKernelPtr(space) else {
             emit(String(format: "%@: bad ipc_space=0x%llx", label, space))
             return 0
         }
-        let table = kread64(space &+ UInt64(off_ipc_space_is_table))
+        let table = canonicalize(kread64(space &+ UInt64(off_ipc_space_is_table)))
         guard isKernelPtr(table) else {
             emit(String(format: "%@: bad ipc_table=0x%llx", label, table))
             return 0
         }
         let entry = table &+ index &* UInt64(sizeof_ipc_entry)
-        let object = kread64(entry &+ UInt64(off_ipc_entry_ie_object))
+        let object = canonicalize(kread64(entry &+ UInt64(off_ipc_entry_ie_object)))
         guard isKernelPtr(object) else {
             emit(String(format: "%@: bad ipc_entry object=0x%llx (index=0x%llx)", label, object, index))
             return 0
         }
-        return kread64(object &+ UInt64(off_ipc_port_ip_kobject))
+        let kobject = canonicalize(kread64(object &+ UInt64(off_ipc_port_ip_kobject)))
+        emit(String(format: "%@: entry=0x%llx object=0x%llx kobject=0x%llx",
+                    label, entry, object, kobject))
+        return kobject
+    }
+
+    /// Strip a PAC/SMR signature and sign-extend the 48-bit address. Kernel
+    /// VAs have bit 47 set, so this restores 0xfffffff0... canonical form.
+    private func canonicalize(_ value: UInt64) -> UInt64 {
+        let low = value & 0x0000_ffff_ffff_ffff
+        if low == 0 { return 0 }
+        return (low & 0x0000_8000_0000_0000) != 0
+            ? (low | 0xffff_0000_0000_0000)
+            : low
     }
 
     private func loadIOKit() -> Bool {

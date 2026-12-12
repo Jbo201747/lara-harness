@@ -156,6 +156,7 @@ final class AGXUATProbe {
 
         if diagnosticsOnly {
             dumpTaskFields()
+            diagnosticTargeted()
             emit("DIAG: done")
             return
         }
@@ -267,6 +268,59 @@ final class AGXUATProbe {
                         off, raw, canon, isKernelPtr(canon) ? "KERNEL" : ""))
             off += 8
         }
+    }
+
+    /// Targeted read: only task+0x318 (ipc_space), its +0x48 is_table, and the
+    /// entry for this service name. No task-offset scan, no arbitrary pointers.
+    private func diagnosticTargeted() {
+        let slide = laramgr.shared.kernslide != 0 ? laramgr.shared.kernslide : ds_get_kernel_slide()
+        let expected = (K.translatorVTable &+ slide) & K.ptrMask
+        guard loadIOKit(), let m = "AGXAccelerator".withCString({ ioServiceMatching?($0) }) else {
+            emit("DIAG: IOKit unavailable")
+            return
+        }
+        let service = ioServiceGetMatchingService?(0, m) ?? 0
+        emit(String(format: "DIAG: service=0x%x expected=0x%llx", service, expected))
+        guard service != 0 else { return }
+        let task = ds_get_our_task()
+        guard isKernelPtr(task) else { emit("DIAG: bad task"); return }
+        let space = canonicalize(kread64(task &+ 0x318))
+        emit(String(format: "DIAG: space(task+0x318)=0x%llx", space))
+        guard isKernelPtr(space) else { emit("DIAG: space not kernel"); return }
+        var d = ""
+        var k: UInt64 = 0
+        while k < 0x80 { d += String(format: " %llx", kread64(space &+ k)); k += 8 }
+        emit("DIAG: space[0..0x80]:\(d)")
+        let table = canonicalize(kread64(space &+ UInt64(off_ipc_space_is_table))) & ~0x7
+        emit(String(format: "DIAG: table(space+0x%x)=0x%llx", off_ipc_space_is_table, table))
+        guard isKernelPtr(table) else { emit("DIAG: table not kernel"); return }
+        d = ""; k = 0
+        while k < 0x40 { d += String(format: " %llx", kread64(table &+ k)); k += 8 }
+        emit("DIAG: table[0..0x40]:\(d)")
+        let index = UInt64(service >> 8)
+        let gen = (UInt32(service & 0xff) << 24)
+        let expectedGen = (gen & 0xfc000000) | 0x03000000
+        emit(String(format: "DIAG: index=0x%llx expectedGen=0x%x", index, expectedGen))
+        let h = canonicalize(kread64(table &+ 8)) & ~0x7
+        var bases: [(String, UInt64)] = [("table", table)]
+        if isKernelPtr(h) && h != table { bases.append(("table+8", h)) }
+        for (label, eb) in bases {
+            for stride in [UInt64(sizeof_ipc_entry), 0x20] {
+                let entry = eb &+ index &* stride
+                let bits = kread32(entry &+ 8)
+                emit(String(format: "DIAG: %@ stride=0x%llx entry=0x%llx bits=0x%x", label, stride, entry, bits))
+                let bitsGen = (bits & 0xfc000000) | 0x03000000
+                if bitsGen == expectedGen && (bits & 0x001f0000) != 0 {
+                    emit("DIAG: GEN MATCH")
+                    let port = canonicalize(kread64(entry)) & ~0x7
+                    if let t = resolvePortObject(port, expected: expected, label: "diag") {
+                        emit(String(format: "DIAG: TRANSLATOR=0x%llx", t))
+                        return
+                    }
+                }
+            }
+        }
+        emit("DIAG: no generation match")
     }
 
     private func locateViaIOKit(expected: UInt64) -> UInt64? {

@@ -308,7 +308,11 @@ final class AGXUATProbe {
         }
         if objVA != 0 {
             var buf = [UInt8](repeating: 0, count: 0x200)
-            if agx_read_obj(objVA, &buf, buf.count) {
+            let ok = buf.withUnsafeMutableBytes { raw -> Bool in
+                guard let p = raw.baseAddress else { return false }
+                return agx_read_obj(objVA, p, raw.count) != 0
+            }
+            if ok {
                 var d = ""
                 for k in 0..<0x40 {
                     let q = buf.withUnsafeBytes { $0.load(fromByteOffset: k * 8, as: UInt64.self) }

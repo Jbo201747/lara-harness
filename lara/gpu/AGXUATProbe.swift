@@ -312,14 +312,34 @@ final class AGXUATProbe {
             emit("\(label): bad task")
             return 0
         }
-        let space = canonicalize(kread64(task &+ UInt64(off_task_itk_space)))
-        guard isKernelPtr(space) else {
-            emit(String(format: "%@: bad ipc_space=0x%llx", label, space))
-            return 0
+        emit(String(format: "%@: task=0x%llx", label, task))
+
+        var space: UInt64 = 0
+        var table: UInt64 = 0
+        let primary = canonicalize(kread64(task &+ UInt64(off_task_itk_space)))
+        if let t = validateIPCSpace(primary, task: task) {
+            space = primary
+            table = t
+        } else {
+            emit(String(format: "%@: task+0x%x=0x%llx not ipc_space; scanning",
+                        label, off_task_itk_space, primary))
+            var off: UInt64 = 0x280
+            while off <= 0x480 {
+                if off != UInt64(off_task_itk_space) {
+                    let p = canonicalize(kread64(task &+ off))
+                    if let t = validateIPCSpace(p, task: task) {
+                        space = p
+                        table = t
+                        emit(String(format: "%@: ipc_space=0x%llx at task+0x%llx",
+                                    label, p, off))
+                        break
+                    }
+                }
+                off += 8
+            }
         }
-        let table = canonicalize(kread64(space &+ UInt64(off_ipc_space_is_table))) & ~0x7
-        guard isKernelPtr(table) else {
-            emit(String(format: "%@: bad ipc_table=0x%llx", label, table))
+        guard space != 0, table != 0 else {
+            emit("\(label): no ipc_space found in task+0x280..0x480")
             return 0
         }
         let entry = table &+ index &* UInt64(sizeof_ipc_entry)
@@ -342,6 +362,24 @@ final class AGXUATProbe {
         return (low & 0x0000_8000_0000_0000) != 0
             ? (low | 0xffff_0000_0000_0000)
             : low
+    }
+
+    /// An ipc_space self-references its task and has a valid is_table at +0x48.
+    private func validateIPCSpace(_ space: UInt64, task: UInt64) -> UInt64? {
+        guard isKernelPtr(space) else { return nil }
+        var selfRef = false
+        var k: UInt64 = 0
+        while k < 0x100 {
+            if canonicalize(kread64(space &+ k)) == task {
+                selfRef = true
+                break
+            }
+            k += 8
+        }
+        guard selfRef else { return nil }
+        let table = canonicalize(kread64(space &+ UInt64(off_ipc_space_is_table))) & ~0x7
+        guard isKernelPtr(table) else { return nil }
+        return table
     }
 
     private func loadIOKit() -> Bool {

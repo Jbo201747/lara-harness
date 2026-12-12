@@ -295,10 +295,11 @@ final class AGXUATProbe {
             }
         }
 
-        // Fallback only for small names: modern XNU may use a radix tree for
-        // large port names, so a raw is_table[name] can be out of range.
-        guard name < 0x100000 else {
-            emit(String(format: "%@: port name 0x%x too large for table walk", label, name))
+        // Modern XNU has no radix tree here: MACH_PORT_INDEX(name) = name >> 8
+        // (the low byte is the generation), and is_table[index] is the entry.
+        let index = UInt64(name >> 8)
+        guard index != 0, index < 0x1000000 else {
+            emit(String(format: "%@: bad port index 0x%llx (name=0x%x)", label, index, name))
             return 0
         }
         guard off_task_itk_space != 0, off_ipc_space_is_table != 0,
@@ -321,10 +322,10 @@ final class AGXUATProbe {
             emit(String(format: "%@: bad ipc_table=0x%llx", label, table))
             return 0
         }
-        let entry = table &+ UInt64(name) &* UInt64(sizeof_ipc_entry)
+        let entry = table &+ index &* UInt64(sizeof_ipc_entry)
         let object = kread64(entry &+ UInt64(off_ipc_entry_ie_object))
         guard isKernelPtr(object) else {
-            emit(String(format: "%@: bad ipc_entry object=0x%llx", label, object))
+            emit(String(format: "%@: bad ipc_entry object=0x%llx (index=0x%llx)", label, object, index))
             return 0
         }
         return kread64(object &+ UInt64(off_ipc_port_ip_kobject))

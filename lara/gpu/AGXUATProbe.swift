@@ -284,8 +284,12 @@ final class AGXUATProbe {
         guard service != 0 else { return }
         let task = ds_get_our_task()
         guard isKernelPtr(task) else { emit("DIAG: bad task"); return }
-        let space = canonicalize(kread64(task &+ 0x318))
-        emit(String(format: "DIAG: space(task+0x318)=0x%llx", space))
+        // Authoritative kernel code: itk_space is at task+0x310, PAC-signed
+        // with discriminator 0x8280 (autda). The low 32 bits are preserved;
+        // the high 32 bits come from the task's zone prefix.
+        let rawItk = kread64(task &+ 0x310)
+        let space = (task & 0xffffffff00000000) | (rawItk & 0xffffffff)
+        emit(String(format: "DIAG: itk_space raw(task+0x310)=0x%llx reconstructed=0x%llx", rawItk, space))
         guard isKernelPtr(space) else { emit("DIAG: space not kernel"); return }
         var d = ""
         var k: UInt64 = 0

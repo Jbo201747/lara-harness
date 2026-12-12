@@ -317,7 +317,7 @@ final class AGXUATProbe {
             emit(String(format: "%@: bad ipc_space=0x%llx", label, space))
             return 0
         }
-        let table = canonicalize(kread64(space &+ UInt64(off_ipc_space_is_table)))
+        let table = canonicalize(kread64(space &+ UInt64(off_ipc_space_is_table))) & ~0x7
         guard isKernelPtr(table) else {
             emit(String(format: "%@: bad ipc_table=0x%llx", label, table))
             return 0

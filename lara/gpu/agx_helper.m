@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #import <IOKit/IOKitLib.h>
 #import <mach/mach.h>
+#import <mach/mach_vm.h>
 #import <string.h>
 #import <stdlib.h>
 
@@ -53,7 +54,7 @@ int agx_open_map(uint64_t *gpuVA, uint64_t *span, uint64_t *objVA, uint32_t *acO
     *gpuVA = 0; *span = 0; *objVA = 0; *acOut = 0;
 
     if (!g_surfaceConn) {
-        io_service_t surf = IOServiceGetMatchingService(kIOMasterPortDefault,
+        io_service_t surf = IOServiceGetMatchingService(0,
                                                         IOServiceMatching("IOSurfaceRoot"));
         if (!surf) return 0;
         kern_return_t kr = IOServiceOpen(surf, mach_task_self(), 0, &g_surfaceConn);
@@ -73,7 +74,7 @@ int agx_open_map(uint64_t *gpuVA, uint64_t *span, uint64_t *objVA, uint32_t *acO
         };
         io_service_t agx = 0;
         for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
-            agx = IOServiceGetMatchingService(kIOMasterPortDefault,
+            agx = IOServiceGetMatchingService(0,
                                               IOServiceMatching(names[i]));
             if (agx) break;
         }

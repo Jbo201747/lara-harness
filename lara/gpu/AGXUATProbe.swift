@@ -73,10 +73,14 @@ final class AGXUATProbe {
 
     private typealias IOServiceMatchingFn = @convention(c) (UnsafePointer<CChar>) -> UnsafeMutableRawPointer?
     private typealias IOServiceGetMatchingServiceFn = @convention(c) (UInt32, UnsafeMutableRawPointer?) -> UInt32
+    private typealias MachPortKobjectFn = @convention(c) (UInt32, UInt32,
+                                                          UnsafeMutablePointer<UInt32>?,
+                                                          UnsafeMutablePointer<UInt64>?) -> Int32
 
     private var iokitHandle: UnsafeMutableRawPointer?
     private var ioServiceMatching: IOServiceMatchingFn?
     private var ioServiceGetMatchingService: IOServiceGetMatchingServiceFn?
+    private var machPortKobject: MachPortKobjectFn?
 
     init(emit: @escaping (String) -> Void) {
         self.emit = emit
@@ -274,9 +278,31 @@ final class AGXUATProbe {
     }
 
     private func resolvePort(_ name: UInt32, label: String) -> UInt64 {
+        emit(String(format: "%@: ipc offs task=0x%x table=0x%x obj=0x%x kobj=0x%x size=0x%x",
+                    label, off_task_itk_space, off_ipc_space_is_table,
+                    off_ipc_entry_ie_object, off_ipc_port_ip_kobject,
+                    sizeof_ipc_entry))
+
+        // Preferred: the kernel returns ip_kobject for a port name directly.
+        if loadMachPortKobject(), let fn = machPortKobject {
+            var type: UInt32 = 0
+            var object: UInt64 = 0
+            let kr = fn(mach_task_self_, name, &type, &object)
+            emit(String(format: "%@: mach_port_kobject kr=%d type=0x%x object=0x%llx",
+                        label, kr, type, object))
+            if kr == 0 && isKernelPtr(object) {
+                return object
+            }
+        }
+
+        // Fallback only for small names: modern XNU may use a radix tree for
+        // large port names, so a raw is_table[name] can be out of range.
+        guard name < 0x100000 else {
+            emit(String(format: "%@: port name 0x%x too large for table walk", label, name))
+            return 0
+        }
         guard off_task_itk_space != 0, off_ipc_space_is_table != 0,
-              off_ipc_entry_ie_object != 0, off_ipc_port_ip_kobject != 0,
-              sizeof_ipc_entry != 0 else {
+              off_ipc_port_ip_kobject != 0, sizeof_ipc_entry != 0 else {
             emit("\(label): IPC offsets not initialized")
             return 0
         }
@@ -320,6 +346,19 @@ final class AGXUATProbe {
         iokitHandle = handle
         ioServiceMatching = unsafeBitCast(m, to: IOServiceMatchingFn.self)
         ioServiceGetMatchingService = unsafeBitCast(g, to: IOServiceGetMatchingServiceFn.self)
+        return true
+    }
+
+    private func loadMachPortKobject() -> Bool {
+        if machPortKobject != nil { return true }
+        guard let handle = dlopen("/usr/lib/libSystem.B.dylib", RTLD_NOW) else {
+            return false
+        }
+        guard let sym = dlsym(handle, "mach_port_kobject") else {
+            emit("mach_port_kobject: symbol not found")
+            return false
+        }
+        machPortKobject = unsafeBitCast(sym, to: MachPortKobjectFn.self)
         return true
     }
 

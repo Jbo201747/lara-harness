@@ -1,7 +1,6 @@
 #import <Foundation/Foundation.h>
 #import <IOKit/IOKitLib.h>
 #import <mach/mach.h>
-#import <mach/mach_vm.h>
 #import <string.h>
 #import <stdlib.h>
 
@@ -107,10 +106,10 @@ int agx_open_map(uint64_t *gpuVA, uint64_t *span, uint64_t *objVA, uint32_t *acO
 
 int agx_read_obj(uint64_t va, void *buf, size_t len) {
     if (!va || !buf || !len) return 0;
-    mach_vm_size_t sz = len;
-    kern_return_t kr = mach_vm_read_overwrite(mach_task_self(),
-                                              (mach_vm_address_t)va, len,
-                                              (mach_vm_address_t)buf, &sz);
+    vm_address_t addr = (vm_address_t)va;
+    vm_size_t sz = (vm_size_t)len;
+    kern_return_t kr = vm_read_overwrite(mach_task_self(), addr, sz,
+                                         (vm_address_t)buf, &sz);
     return kr == KERN_SUCCESS;
 }
 

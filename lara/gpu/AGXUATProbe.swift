@@ -280,23 +280,30 @@ final class AGXUATProbe {
                 continue
             }
             let t0 = canonicalize(kread64(table))
-            emit(String(format: "%@: table(space+0x%llx)=0x%llx t0=0x%llx",
-                        name, toff, table, t0))
-            for stride in [UInt64(sizeof_ipc_entry), 0x20] {
-                var base: UInt64 = 0
-                while base <= 0x100 {
-                    let entry = table &+ base &+ index &* stride
-                    let bits = kread32(entry &+ 8)
-                    let bitsGen = (bits & 0xfc000000) | 0x03000000
-                    if bitsGen == expectedGen && (bits & 0x001f0000) != 0 {
-                        emit(String(format: "%@: ENTRY tableOff=0x%llx stride=0x%llx base=0x%llx entry=0x%llx bits=0x%x",
-                                    name, toff, stride, base, entry, bits))
-                        let port = canonicalize(kread64(entry)) & ~0x7
-                        if let t = resolvePortObject(port, expected: expected, label: name) {
-                            return t
+            let entryBase = canonicalize(kread64(table &+ 8)) & ~0x7
+            emit(String(format: "%@: table(space+0x%llx)=0x%llx t0=0x%llx base=0x%llx",
+                        name, toff, table, t0, entryBase))
+            var bases: [UInt64] = [table]
+            if isKernelPtr(entryBase) && entryBase != table {
+                bases.append(entryBase)
+            }
+            for eb in bases {
+                for stride in [UInt64(sizeof_ipc_entry), 0x20] {
+                    var base: UInt64 = 0
+                    while base <= 0x40 {
+                        let entry = eb &+ base &+ index &* stride
+                        let bits = kread32(entry &+ 8)
+                        let bitsGen = (bits & 0xfc000000) | 0x03000000
+                        if bitsGen == expectedGen && (bits & 0x001f0000) != 0 {
+                            emit(String(format: "%@: ENTRY tableOff=0x%llx eb=0x%llx stride=0x%llx base=0x%llx entry=0x%llx bits=0x%x",
+                                        name, toff, eb, stride, base, entry, bits))
+                            let port = canonicalize(kread64(entry)) & ~0x7
+                            if let t = resolvePortObject(port, expected: expected, label: name) {
+                                return t
+                            }
                         }
+                        base += 8
                     }
-                    base += 8
                 }
             }
         }

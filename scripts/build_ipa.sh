@@ -17,6 +17,7 @@ xcodebuild \
   CODE_SIGNING_REQUIRED=NO \
   CODE_SIGN_IDENTITY="" \
   CODE_SIGN_ENTITLEMENTS="Config/lara.entitlements" \
+  OTHER_LDFLAGS="-framework IOKit" \
   archive \
   -archivePath "$PWD/build/lara.xcarchive" 2>&1 | xcpretty
 

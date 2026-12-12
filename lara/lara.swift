@@ -103,6 +103,7 @@ struct lara: App {
                     // beautiful name root
                     // thanks
                     mgr.hasOffsets = emergencyfixfunctiontobereplacedlateronquestionmark()
+                    autorunAGXUATIfRequested()
                 } else {
                     Alertinator.shared.alert(title: "This device is not supported!", body: "We apologize, but this device is currently not supported by Lara. Possible reasons: \n- You are on an unsupported iOS version (Supported: iOS 16.0 - iOS 18.7.1, iOS 26.0 - iOS 26.0.1) \n- Your device has MIE (A19+ or M5+) \n- A debugger is attached.", actionLabel: "Exit App", action: { exitinator() })
                 }
@@ -111,6 +112,34 @@ struct lara: App {
             .onChange(of: mgr.sbxready) { ready in
                 if ready {
                     iconthememgr.startPendingFixupIfPossible()
+                }
+            }
+        }
+    }
+    
+    // Read-only probe auto-run, used only when the app is launched by
+    // idevicedebug with LARA_AUTORUN_AGXUAT=1. It never runs on a normal tap.
+    private func autorunAGXUATIfRequested() {
+        guard ProcessInfo.processInfo.environment["LARA_AUTORUN_AGXUAT"] == "1" else {
+            return
+        }
+        NSLog("[gpu-race] AUTORUN: requested (exploit then AGXUAT probe)")
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 1.5) {
+            let runProbe = {
+                AGXUATProbe(emit: { line in
+                    NSLog("[gpu-race] %@", line)
+                }).run()
+                NSLog("[gpu-race] AUTORUN: done")
+            }
+            if laramgr.shared.dsready {
+                runProbe()
+            } else {
+                laramgr.shared.run { ok in
+                    if ok {
+                        DispatchQueue.global(qos: .userInitiated).async(execute: runProbe)
+                    } else {
+                        NSLog("[gpu-race] AUTORUN: exploit failed")
+                    }
                 }
             }
         }

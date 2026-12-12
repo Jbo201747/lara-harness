@@ -264,74 +264,59 @@ final class AGXUATProbe {
     /// Resolve a service port to its ipc_entry using the kernel's own
     /// generation invariant, then walk the port's kobject candidate fields.
     private func resolveService(name: String, service: UInt32, expected: UInt64) -> UInt64? {
-        guard let space = findIPCSpace() else {
-            emit("\(name): no ipc_space")
+        let task = ds_get_our_task()
+        guard isKernelPtr(task) else {
+            emit("\(name): bad task")
             return nil
         }
         let index = UInt64(service >> 8)
         let gen = (UInt32(service & 0xff) << 24)
         let expectedGen = (gen & 0xfc000000) | 0x03000000
-        emit(String(format: "%@: space=0x%llx index=0x%llx expectedGen=0x%x",
-                    name, space, index, expectedGen))
+        emit(String(format: "%@: task=0x%llx index=0x%llx expectedGen=0x%x",
+                    name, task, index, expectedGen))
 
-        for toff in [UInt64(0x48), 0x40, 0x50] {
-            let table = canonicalize(kread64(space &+ toff)) & ~0x7
-            guard isKernelPtr(table), !(table >= space && table < space &+ 0x400) else {
-                continue
-            }
-            let t0 = canonicalize(kread64(table))
-            let entryBase = canonicalize(kread64(table &+ 8)) & ~0x7
-            emit(String(format: "%@: table(space+0x%llx)=0x%llx t0=0x%llx base=0x%llx",
-                        name, toff, table, t0, entryBase))
-            var bases: [UInt64] = [table]
-            if isKernelPtr(entryBase) && entryBase != table {
-                bases.append(entryBase)
-            }
-            for eb in bases {
-                for stride in [UInt64(sizeof_ipc_entry), 0x20] {
-                    var base: UInt64 = 0
-                    while base <= 0x40 {
-                        let entry = eb &+ base &+ index &* stride
-                        let bits = kread32(entry &+ 8)
-                        let bitsGen = (bits & 0xfc000000) | 0x03000000
-                        if bitsGen == expectedGen && (bits & 0x001f0000) != 0 {
-                            emit(String(format: "%@: ENTRY tableOff=0x%llx eb=0x%llx stride=0x%llx base=0x%llx entry=0x%llx bits=0x%x",
-                                        name, toff, eb, stride, base, entry, bits))
-                            let port = canonicalize(kread64(entry)) & ~0x7
-                            if let t = resolvePortObject(port, expected: expected, label: name) {
-                                return t
+        var spaceOff: UInt64 = 0x2e0
+        while spaceOff <= 0x380 {
+            let space = canonicalize(kread64(task &+ spaceOff))
+            if checkIPCSpace(space, task: task) != nil {
+                emit(String(format: "%@: candidate space=0x%llx at task+0x%llx",
+                            name, space, spaceOff))
+                for toff in [UInt64(0x48), 0x40, 0x50] {
+                    let table = canonicalize(kread64(space &+ toff)) & ~0x7
+                    guard isKernelPtr(table),
+                          !(table >= space && table < space &+ 0x400) else { continue }
+                    let t0 = canonicalize(kread64(table))
+                    let entryBase = canonicalize(kread64(table &+ 8)) & ~0x7
+                    emit(String(format: "%@: table(space+0x%llx)=0x%llx t0=0x%llx base=0x%llx",
+                                name, toff, table, t0, entryBase))
+                    var bases: [UInt64] = [table]
+                    if isKernelPtr(entryBase) && entryBase != table {
+                        bases.append(entryBase)
+                    }
+                    for eb in bases {
+                        for stride in [UInt64(sizeof_ipc_entry), 0x20] {
+                            var baseOff: UInt64 = 0
+                            while baseOff <= 0x80 {
+                                let entry = eb &+ baseOff &+ index &* stride
+                                let bits = kread32(entry &+ 8)
+                                let bitsGen = (bits & 0xfc000000) | 0x03000000
+                                if bitsGen == expectedGen && (bits & 0x001f0000) != 0 {
+                                    emit(String(format: "%@: ENTRY spaceOff=0x%llx tableOff=0x%llx eb=0x%llx stride=0x%llx baseOff=0x%llx entry=0x%llx bits=0x%x",
+                                                name, spaceOff, toff, eb, stride, baseOff, entry, bits))
+                                    let port = canonicalize(kread64(entry)) & ~0x7
+                                    if let t = resolvePortObject(port, expected: expected, label: name) {
+                                        return t
+                                    }
+                                }
+                                baseOff += 8
                             }
                         }
-                        base += 8
                     }
                 }
             }
+            spaceOff += 8
         }
         emit("\(name): no entry matching generation 0x\(String(expectedGen, radix: 16))")
-        return nil
-    }
-
-    private func findIPCSpace() -> UInt64? {
-        let task = ds_get_our_task()
-        guard isKernelPtr(task) else {
-            emit("bad task")
-            return nil
-        }
-        emit(String(format: "task=0x%llx", task))
-        if checkIPCSpace(canonicalize(kread64(task &+ UInt64(off_task_itk_space))), task: task) != nil {
-            return canonicalize(kread64(task &+ UInt64(off_task_itk_space)))
-        }
-        var off: UInt64 = 0x280
-        while off <= 0x480 {
-            if off != UInt64(off_task_itk_space) {
-                let p = canonicalize(kread64(task &+ off))
-                if checkIPCSpace(p, task: task) != nil {
-                    emit(String(format: "ipc_space=0x%llx at task+0x%llx", p, off))
-                    return p
-                }
-            }
-            off += 8
-        }
         return nil
     }
 

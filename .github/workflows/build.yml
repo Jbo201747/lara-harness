@@ -45,7 +45,7 @@ jobs:
             build/xcodebuild.log
 
       - name: upload release ipa
-        if: github.event_name != 'pull_request'
+        if: always() && github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: release-ipa

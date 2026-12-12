@@ -308,17 +308,56 @@ final class AGXUATProbe {
         guard isKernelPtr(kobj) else { emit("DIAG: kobj not kernel"); return }
         let holder = canonicalize(kread64(kobj &+ K.acceleratorHolderOff))
         emit(String(format: "DIAG: holder(+0x2e8)=0x%llx", holder))
+        dumpObject(kobj, label: "kobj")
         if isKernelPtr(holder) {
+            dumpObject(holder, label: "holder")
             let inner = canonicalize(kread64(holder &+ K.holderTranslatorOff))
             if let t = validateTranslator(inner, expected: expected, label: "holder+0x18") {
                 emit(String(format: "DIAG: TRANSLATOR=0x%llx", t))
                 return
             }
         }
+        if let t = scanTranslator(kobj, expected: expected, label: "kobj") {
+            emit(String(format: "DIAG: TRANSLATOR=0x%llx", t))
+            return
+        }
+        if let t = scanTranslator(holder, expected: expected, label: "holder") {
+            emit(String(format: "DIAG: TRANSLATOR=0x%llx", t))
+            return
+        }
         if let t = validateTranslator(kobj, expected: expected, label: "kobj") {
             emit(String(format: "DIAG: TRANSLATOR=0x%llx", t))
             return
         }
+    }
+
+    private func dumpObject(_ obj: UInt64, label: String) {
+        guard isKernelPtr(obj) else { emit("\(label): not kernel"); return }
+        var d = ""
+        var k: UInt64 = 0
+        while k < 0x80 {
+            d += String(format: " %llx", kread64(obj &+ k))
+            k += 8
+        }
+        emit("\(label)[0..0x80]:\(d)")
+    }
+
+    private func scanTranslator(_ obj: UInt64, expected: UInt64, label: String) -> UInt64? {
+        guard isKernelPtr(obj) else { return nil }
+        var off: UInt64 = 0
+        while off < 0x100 {
+            let p = ds_kreadptr(obj &+ off)
+            if isKernelPtr(p) {
+                let raw = kread64(p)
+                let masked = raw & K.ptrMask
+                if masked == expected {
+                    emit(String(format: "%@+0x%llx -> translator 0x%llx", label, off, p))
+                    return p
+                }
+            }
+            off += 8
+        }
+        return nil
     }
 
     private func locateViaIOKit(expected: UInt64) -> UInt64? {

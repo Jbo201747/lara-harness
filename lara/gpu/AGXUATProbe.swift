@@ -309,6 +309,24 @@ final class AGXUATProbe {
         let holder = canonicalize(kread64(kobj &+ K.acceleratorHolderOff))
         emit(String(format: "DIAG: holder(+0x2e8)=0x%llx", holder))
         dumpObject(kobj, label: "kobj")
+        // Dump the accelerator region around +0x2e8 and scan its AGX sub-objects.
+        var d2 = ""
+        var k2: UInt64 = 0x280
+        while k2 <= 0x340 {
+            d2 += String(format: " %llx", kread64(kobj &+ k2))
+            k2 += 8
+        }
+        emit("kobj[0x280..0x340]:\(d2)")
+        for (label, sub) in [("kobj", kobj),
+                             ("kobj+0x10", canonicalize(kread64(kobj &+ 0x10))),
+                             ("kobj+0x38", canonicalize(kread64(kobj &+ 0x38))),
+                             ("kobj+0x60", canonicalize(kread64(kobj &+ 0x60))),
+                             ("kobj+0x2e8", holder)] {
+            if let t = scanTranslator(sub, expected: expected, label: label) {
+                emit(String(format: "DIAG: TRANSLATOR=0x%llx", t))
+                return
+            }
+        }
         if isKernelPtr(holder) {
             dumpObject(holder, label: "holder")
             let inner = canonicalize(kread64(holder &+ K.holderTranslatorOff))

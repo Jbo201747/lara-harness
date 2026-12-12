@@ -33,13 +33,31 @@ final class GPURaceHarness: ObservableObject {
         guard !running else { return }
         running = true
         lines.removeAll()
+        // The live syslog relay does not carry app NSLog on 26.0.1, so mirror
+        // the probe output to a Media file that `ipsw idev afc` can pull.
+        let logPath = "/var/mobile/Media/lara_agxuat.log"
+        try? "".write(toFile: logPath, atomically: true, encoding: .utf8)
         work.async { [weak self] in
             guard let self else { return }
             AGXUATProbe(emit: { [weak self] line in
                 guard let self else { return }
                 self.emit(line)
+                self.appendAGXUATLog(line)
             }).run()
             DispatchQueue.main.async { self.running = false }
+        }
+    }
+
+    private func appendAGXUATLog(_ line: String) {
+        let path = "/var/mobile/Media/lara_agxuat.log"
+        let ts = ISO8601DateFormatter().string(from: Date())
+        let data = Data("[\(ts)] \(line)\n".utf8)
+        if let fh = FileHandle(forWritingAtPath: path) {
+            fh.seekToEndOfFile()
+            fh.write(data)
+            fh.closeFile()
+        } else {
+            try? data.write(to: URL(fileURLWithPath: path))
         }
     }
 

@@ -36,7 +36,10 @@ final class GPURaceHarness: ObservableObject {
         // The live syslog relay does not carry app NSLog on 26.0.1, so mirror
         // the probe output to a Media file that `ipsw idev afc` can pull.
         let logPath = "/var/mobile/Media/lara_agxuat.log"
-        try? "".write(toFile: logPath, atomically: true, encoding: .utf8)
+        // Replacing atomically fails if the old file is owned differently
+        // after a panic/reboot. Remove and recreate instead.
+        try? FileManager.default.removeItem(atPath: logPath)
+        _ = FileManager.default.createFile(atPath: logPath, contents: Data())
         work.async { [weak self] in
             guard let self else { return }
             AGXUATProbe(emit: { [weak self] line in
@@ -55,6 +58,9 @@ final class GPURaceHarness: ObservableObject {
         if let fh = FileHandle(forWritingAtPath: path) {
             fh.seekToEndOfFile()
             fh.write(data)
+            // A kernel panic loses dirty page cache; force the line to disk
+            // so the probe log survives the deliberate DART write test.
+            fh.synchronizeFile()
             fh.closeFile()
         } else {
             try? data.write(to: URL(fileURLWithPath: path))

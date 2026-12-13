@@ -1043,8 +1043,9 @@ final class AGXUATProbe {
         emit("SIO: done")
     }
 
-    /// Follow the SmartIO endpoint segment table and dump the AP-side pointers
-    /// (the kernel mappings of the firmware segments). Read-only.
+    /// Follow only the first two AP pointers of the SmartIO endpoint segment
+    /// object (ep+0x10), which are the firmware-segment kernel mappings.
+    /// Deliberately does not walk the whole array (that reads stale qwords).
     private func smartIOFirmwareSegments() {
         emit("SEG: start")
         guard loadIOKit(), let m = "AppleSmartIO".withCString({ ioServiceMatching?($0) }) else {
@@ -1057,19 +1058,19 @@ final class AGXUATProbe {
         let ep = ds_kreadptr(kobj &+ 0x98)
         emit(String(format: "SEG: ep=0x%llx", ep))
         guard isKernelPtr(ep) else { return }
-        for (tag, off) in [("+0x10", UInt64(0x10)), ("+0x18", 0x18),
-                           ("+0x20", 0x20), ("+0x30", 0x30)] {
-            let p = ds_kreadptr(ep &+ off)
-            emit(String(format: "SEG: ep%@=0x%llx", tag, p))
-            guard isKernelPtr(p) else { continue }
-            var i = 0
-            while i < 0x20 {
-                let v = ds_kreadptr(p &+ UInt64(i * 8))
-                if isKernelPtr(v) {
-                    emit(String(format: "SEG: %@[%d]=0x%llx", tag, i, v))
-                    dumpWords(v, 0x40, label: "SEG.\(tag)[\(i)]")
-                }
-                i += 1
+        let segobj = ds_kreadptr(ep &+ 0x10)
+        emit(String(format: "SEG: segobj=0x%llx", segobj))
+        guard isKernelPtr(segobj) else { return }
+        // Only the first 0x40 bytes of the segment object (two 16-byte entries).
+        for k in 0..<8 {
+            let q = kread64(segobj &+ UInt64(k * 8))
+            emit(String(format: "SEG: seg[%d]=0x%llx", k, q))
+        }
+        for idx in [0, 4] {
+            let ap = kread64(segobj &+ UInt64(idx * 8))
+            emit(String(format: "SEG: ap[%d]=0x%llx", idx, ap))
+            if isKernelPtr(ap) {
+                dumpWords(ap, 0x40, label: "SEG.ap[\(idx)]")
             }
         }
         emit("SEG: done")

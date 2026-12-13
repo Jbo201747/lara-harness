@@ -804,7 +804,7 @@ final class AGXUATProbe {
                     enc.endEncoding()
                     cb.commit()
                     cb.waitUntilCompleted()
-                    return cb.status.rawValue
+                    return UInt32(cb.status.rawValue)
                 }
                 return 0xffff_ffff
             }

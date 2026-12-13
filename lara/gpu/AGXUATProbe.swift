@@ -204,6 +204,7 @@ final class AGXUATProbe {
             agxUATWalk(vaA: vaA, vaB: vaB, vaC: vaC)
             agxTTBR1Search(a: a, vaA: vaA, mA: K.markerA)
             smartIOProbe()
+            smartIOFirmwareSegments()
             // smartIOFirmwareScan()  // disabled: physmap alias has holes; reading one panics
             emit("DIAG: done")
             return
@@ -1040,6 +1041,38 @@ final class AGXUATProbe {
             }
         }
         emit("SIO: done")
+    }
+
+    /// Follow the SmartIO endpoint segment table and dump the AP-side pointers
+    /// (the kernel mappings of the firmware segments). Read-only.
+    private func smartIOFirmwareSegments() {
+        emit("SEG: start")
+        guard loadIOKit(), let m = "AppleSmartIO".withCString({ ioServiceMatching?($0) }) else {
+            emit("SEG: no IOKit"); return
+        }
+        let svc = ioServiceGetMatchingService?(0, m) ?? 0
+        guard svc != 0 else { emit("SEG: no service"); return }
+        let kobj = task_get_ipc_port_kobject(ds_get_our_task(), svc)
+        guard isKernelPtr(kobj) else { emit("SEG: bad kobj"); return }
+        let ep = ds_kreadptr(kobj &+ 0x98)
+        emit(String(format: "SEG: ep=0x%llx", ep))
+        guard isKernelPtr(ep) else { return }
+        for (tag, off) in [("+0x10", UInt64(0x10)), ("+0x18", 0x18),
+                           ("+0x20", 0x20), ("+0x30", 0x30)] {
+            let p = ds_kreadptr(ep &+ off)
+            emit(String(format: "SEG: ep%@=0x%llx", tag, p))
+            guard isKernelPtr(p) else { continue }
+            var i = 0
+            while i < 0x20 {
+                let v = ds_kreadptr(p &+ UInt64(i * 8))
+                if isKernelPtr(v) {
+                    emit(String(format: "SEG: %@[%d]=0x%llx", tag, i, v))
+                    dumpWords(v, 0x40, label: "SEG.\(tag)[\(i)]")
+                }
+                i += 1
+            }
+        }
+        emit("SEG: done")
     }
 
     /// Scan the kernel's DRAM alias for the ASCv6 firmware signature. The

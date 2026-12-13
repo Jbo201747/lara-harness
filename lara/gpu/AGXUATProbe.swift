@@ -502,7 +502,8 @@ final class AGXUATProbe {
         for ctx in 0..<64 {
             let t0 = kread64(tb &+ UInt64(ctx * 16))
             let t1 = kread64(tb &+ UInt64(ctx * 16 + 8))
-            if t0 == 0 && t1 == 0 { continue }            let base0 = t0 & 0x0000_ffff_ffff_fffe
+            if t0 == 0 && t1 == 0 { continue }
+            let base0 = t0 & 0x0000_ffff_ffff_fffe
             let asid = (t0 >> 48) & 0xffff
             emit(String(format: "UATWALK: ctx%d ttbr0=0x%llx asid=%llu base=0x%llx ttbr1=0x%llx",
                         ctx, t0, asid, base0, t1))

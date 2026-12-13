@@ -204,7 +204,7 @@ final class AGXUATProbe {
             agxUATWalk(vaA: vaA, vaB: vaB, vaC: vaC)
             agxTTBR1Search(a: a, vaA: vaA, mA: K.markerA)
             smartIOProbe()
-            smartIOFirmwareScan()
+            // smartIOFirmwareScan()  // disabled: physmap alias has holes; reading one panics
             emit("DIAG: done")
             return
         }
@@ -1025,6 +1025,17 @@ final class AGXUATProbe {
                         emit("SIO: \(name)\(tag) MACH-O header")
                     }
                     dumpWords(p, 0x40, label: "SIO.\(name)\(tag)")
+                    if name == "AppleSmartIO" && tag == "+0x98" {
+                        for (t2, o2) in [("+0x10", UInt64(0x10)), ("+0x18", 0x18),
+                                         ("+0x20", 0x20), ("+0x28", 0x28),
+                                         ("+0x30", 0x30), ("+0x38", 0x38)] {
+                            let q = ds_kreadptr(p &+ o2)
+                            emit(String(format: "SIO: ep%@=0x%llx", t2, q))
+                            if isKernelPtr(q) {
+                                dumpWords(q, 0x40, label: "SIO.ep\(t2)")
+                            }
+                        }
+                    }
                 }
             }
         }

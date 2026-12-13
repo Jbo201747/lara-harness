@@ -502,8 +502,7 @@ final class AGXUATProbe {
         for ctx in 0..<64 {
             let t0 = kread64(tb &+ UInt64(ctx * 16))
             let t1 = kread64(tb &+ UInt64(ctx * 16 + 8))
-            if t0 == 0 && t1 == 0 { continue }
-            let base0 = t0 & 0x0000_ffff_ffff_fffe
+            if t0 == 0 && t1 == 0 { continue }            let base0 = t0 & 0x0000_ffff_ffff_fffe
             let asid = (t0 >> 48) & 0xffff
             emit(String(format: "UATWALK: ctx%d ttbr0=0x%llx asid=%llu base=0x%llx ttbr1=0x%llx",
                         ctx, t0, asid, base0, t1))
@@ -875,6 +874,10 @@ final class AGXUATProbe {
             if kread64(paAv) != want { continue }
 
             emit(String(format: "T1: LIVE ctx=%d L3pa=0x%llx", ctx, l3pa))
+            agxCtx0Scan(ranges: ranges, tb: tb, liveCtx: ctx,
+                        l1pa: l1e & 0x0000_ffff_ffff_c000,
+                        l2pa: l2e & 0x0000_ffff_ffff_c000,
+                        l3pa: l3pa)
             let t1 = kread64(slot &+ 8)
             let base1 = t1 & 0x0000_ffff_ffff_fffe
             let base0s = t0 & 0x0000_ffff_ffff_fffe
@@ -934,6 +937,60 @@ final class AGXUATProbe {
             return
         }
         emit("T1: no live context")
+    }
+
+    /// Kernel/firmware context check: does ctx0 map the live context's L1/L2/L3
+    /// page-table pages (2 MB blocks only, to stay fast)? Also scan the AGX
+    /// user-client object for the live context id. Read-only.
+    private func agxCtx0Scan(ranges: [PhysRange], tb: UInt64, liveCtx: Int,
+                             l1pa: UInt64, l2pa: UInt64, l3pa: UInt64) {
+        let t0 = kread64(tb)
+        let t1 = kread64(tb &+ 8)
+        emit(String(format: "C0: ctx0 ttbr0=0x%llx ttbr1=0x%llx", t0, t1))
+        let targets: [(String, UInt64)] = [("L1", l1pa), ("L2", l2pa), ("L3", l3pa)]
+        for (base, bit39, label) in [(t0 & 0x0000_ffff_ffff_fffe, UInt64(0), "C0.T0"),
+                                     (t1 & 0x0000_ffff_ffff_fffe, UInt64(1), "C0.T1")] {
+            guard base != 0, let l1b = pa2va(base, ranges) else {
+                emit("C0: \(label) base invalid")
+                continue
+            }
+            var found = false
+            for pc in 0..<8 {
+                let e1 = kread64(l1b &+ UInt64(pc * 8))
+                guard (e1 & 1) != 0 else { continue }
+                guard let l2b = pa2va(e1 & 0x0000_ffff_ffff_c000, ranges) else { continue }
+                for pd in 0..<2048 {
+                    let e2 = kread64(l2b &+ UInt64(pd * 8))
+                    guard (e2 & 1) != 0, (e2 & 2) == 0 else { continue }
+                    let pa = e2 & 0x0000_ffff_ffff_c000
+                    let va = (bit39 << 39) &+ (UInt64(pc) << 36) &+ (UInt64(pd) << 25)
+                    for (tag, target) in targets where target >= pa && target < pa &+ 0x20_0000 {
+                        emit(String(format: "C0: FOUND %@ %@ block va=0x%llx targetVA=0x%llx",
+                                    label, tag, va, va &+ (target - pa)))
+                        found = true
+                    }
+                }
+            }
+            emit("C0: \(label) block-found=\(found)")
+        }
+
+        var gpuVA: UInt64 = 0, span: UInt64 = 0, objVA: UInt64 = 0
+        var ac: UInt32 = 0
+        guard agx_open_map(&gpuVA, &span, &objVA, &ac) != 0 else {
+            emit("C0: agx_open_map failed")
+            return
+        }
+        let uc = task_get_ipc_port_kobject(ds_get_our_task(), ac)
+        emit(String(format: "C0: userclient=0x%llx", uc))
+        if isKernelPtr(uc) {
+            for off in stride(from: 0, to: 0x400, by: 4) {
+                let v = kread32(uc &+ UInt64(off))
+                if Int(v) == liveCtx {
+                    emit(String(format: "C0: uc+0x%x u32=0x%x (live ctx)", off, v))
+                }
+            }
+        }
+        agx_close(ac)
     }
 
     private func expectedTranslator(_ slide: UInt64) -> UInt64 {

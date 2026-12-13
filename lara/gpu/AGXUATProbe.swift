@@ -73,6 +73,7 @@ final class AGXUATProbe {
         static let iouatOffCtx: UInt64       = 0x560
         static let markerA: UInt32           = 0xA6C0FFEE
         static let markerB: UInt32           = 0xB6C0FFEE
+        static let markerC: UInt32           = 0xC6C0FFEE
     }
 
     private struct PTEInfo {
@@ -154,15 +155,19 @@ final class AGXUATProbe {
         }
 
         guard let a = makeBuffer(dev: dev, marker: K.markerA),
-              let b = makeBuffer(dev: dev, marker: K.markerB) else {
+              let b = makeBuffer(dev: dev, marker: K.markerB),
+              let c = makeBuffer(dev: dev, marker: K.markerC) else {
             emit("ERROR: MTLBuffer allocation failed")
             return
         }
 
         let vaA = a.gpuAddress
         let vaB = b.gpuAddress
+        let vaC = c.gpuAddress
         emit(String(format: "buffer A va=0x%llx len=%llu", vaA, K.pageSize))
         emit(String(format: "buffer B va=0x%llx len=%llu", vaB, K.pageSize))
+        emit(String(format: "buffer C va=0x%llx len=%llu (untouched)",
+                    vaC, K.pageSize))
 
         // Force the GPU to walk both VAs once so the driver installs the
         // mappings and the translator singleton is initialized.
@@ -189,7 +194,7 @@ final class AGXUATProbe {
             dumpTaskFields()
             agxTransport()
             agxObjectGraph(vaA: vaA, vaB: vaB)
-            agxUATWalk(vaA: vaA, vaB: vaB)
+            agxUATWalk(vaA: vaA, vaB: vaB, vaC: vaC)
             emit("DIAG: done")
             return
         }
@@ -453,7 +458,7 @@ final class AGXUATProbe {
     /// (`[0xfffffff007aec888]`) to map L1/L2/L3 table PAs to kernel VAs, then
     /// walks the TTBR0 chain for the Metal buffer VAs in every live context.
     /// No writes.
-    private func agxUATWalk(vaA: UInt64, vaB: UInt64) {
+    private func agxUATWalk(vaA: UInt64, vaB: UInt64, vaC: UInt64) {
         let slide = laramgr.shared.kernslide != 0 ? laramgr.shared.kernslide : ds_get_kernel_slide()
         emit("UATWALK: start")
 
@@ -495,7 +500,7 @@ final class AGXUATProbe {
             emit(String(format: "UATWALK: ctx%d ttbr0=0x%llx asid=%llu base=0x%llx ttbr1=0x%llx",
                         ctx, t0, asid, base0, t1))
             guard let l1 = pa2va(base0, ranges) else { continue }
-            for (tag, va) in [("A", vaA), ("B", vaB)] {
+            for (tag, va) in [("A", vaA), ("B", vaB), ("C", vaC)] {
                 if va == 0 { continue }
                 let pc = (va >> 36) & 7
                 let pd = (va >> 25) & 0x7ff
@@ -518,8 +523,13 @@ final class AGXUATProbe {
                 }
                 let pte = kread64(l3 &+ (pt &* 8))
                 let pa = pte & 0x0000_ffff_ffff_c000
-                emit(String(format: "UATWALK: ctx%d %@ pt=%llu l3=0x%llx pte=0x%llx valid=%llu outPA=0x%llx",
-                            ctx, tag, pt, l3, pte, pte & 1, pa))
+                var phys = ""
+                if (pte & 1) != 0, let pav = pa2va(pa, ranges) {
+                    let q = kread64(pav)
+                    phys = String(format: " paVA=0x%llx pa[0]=0x%llx", pav, q)
+                }
+                emit(String(format: "UATWALK: ctx%d %@ pt=%llu l3=0x%llx pte=0x%llx valid=%llu outPA=0x%llx%@",
+                            ctx, tag, pt, l3, pte, pte & 1, pa, phys))
             }
         }
         emit("UATWALK: done")

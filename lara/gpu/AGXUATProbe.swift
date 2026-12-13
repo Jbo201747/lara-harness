@@ -877,31 +877,40 @@ final class AGXUATProbe {
             emit(String(format: "T1: LIVE ctx=%d L3pa=0x%llx", ctx, l3pa))
             let t1 = kread64(slot &+ 8)
             let base1 = t1 & 0x0000_ffff_ffff_fffe
-            emit(String(format: "T1: ttbr1=0x%llx base=0x%llx", t1, base1))
-            guard let l1_1 = pa2va(base1, ranges) else { emit("T1: TTBR1 base not in table"); return }
-            var found = false
-            var tables = 0
-            for pc in 0..<8 {
-                let e1 = kread64(l1_1 &+ UInt64(pc * 8))
-                guard (e1 & 1) != 0 else { continue }
-                guard let l2_1 = pa2va(e1 & 0x0000_ffff_ffff_c000, ranges) else { continue }
-                for pd in 0..<2048 {
-                    let e2 = kread64(l2_1 &+ UInt64(pd * 8))
-                    guard (e2 & 1) != 0 else { continue }
-                    if (e2 & 2) != 0 { tables += 1; continue }
-                    let pa = e2 & 0x0000_ffff_ffff_c000
-                    let va = 0x8000_0000_00 &+ (UInt64(pc) << 36) &+ (UInt64(pd) << 25)
-                    for (tag, target) in [("L3", l3pa), ("L2", l2e & 0x0000_ffff_ffff_c000),
-                                          ("L1", l1e & 0x0000_ffff_ffff_c000)] {
-                        if target >= pa && target < pa &+ 0x20_0000 {
-                            emit(String(format: "T1: FOUND %@ block va=0x%llx blockPA=0x%llx targetVA=0x%llx",
-                                        tag, va, pa, va &+ (target - pa)))
-                            found = true
+            let base0s = t0 & 0x0000_ffff_ffff_fffe
+            emit(String(format: "T1: ttbr0=0x%llx ttbr1=0x%llx", t0, t1))
+
+            func scanBase(_ base: UInt64, _ bit39: UInt64, _ label: String) {
+                guard let l1b = pa2va(base, ranges) else {
+                    emit("T1: \(label) base not in table")
+                    return
+                }
+                var found2 = false
+                var tables2 = 0
+                for pc in 0..<8 {
+                    let e1 = kread64(l1b &+ UInt64(pc * 8))
+                    guard (e1 & 1) != 0 else { continue }
+                    guard let l2b = pa2va(e1 & 0x0000_ffff_ffff_c000, ranges) else { continue }
+                    for pd in 0..<2048 {
+                        let e2 = kread64(l2b &+ UInt64(pd * 8))
+                        guard (e2 & 1) != 0 else { continue }
+                        if (e2 & 2) != 0 { tables2 += 1; continue }
+                        let pa = e2 & 0x0000_ffff_ffff_c000
+                        let va = (bit39 << 39) &+ (UInt64(pc) << 36) &+ (UInt64(pd) << 25)
+                        for (tag, target) in [("L3", l3pa), ("L2", l2e & 0x0000_ffff_ffff_c000),
+                                              ("L1", l1e & 0x0000_ffff_ffff_c000)] {
+                            if target >= pa && target < pa &+ 0x20_0000 {
+                                emit(String(format: "T1: FOUND %@ %@ block va=0x%llx targetVA=0x%llx",
+                                            label, tag, va, va &+ (target - pa)))
+                                found2 = true
+                            }
                         }
                     }
                 }
+                emit(String(format: "T1: %@ tables=%d blocks-found=%@", label, tables2, found2 ? "yes" : "no"))
             }
-            emit(String(format: "T1: TTBR1 tables=%d blocks-found=%@", tables, found ? "yes" : "no"))
+            scanBase(base1, 1, "TTBR1")
+            scanBase(base0s, 0, "TTBR0")
             return
         }
         emit("T1: no live context")

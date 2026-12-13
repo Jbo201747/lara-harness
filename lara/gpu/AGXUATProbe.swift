@@ -204,6 +204,7 @@ final class AGXUATProbe {
             agxUATWalk(vaA: vaA, vaB: vaB, vaC: vaC)
             agxTTBR1Search(a: a, vaA: vaA, mA: K.markerA)
             smartIOProbe()
+            smartIOFirmwareScan()
             emit("DIAG: done")
             return
         }
@@ -1000,7 +1001,8 @@ final class AGXUATProbe {
     private func smartIOProbe() {
         emit("SIO: start")
         guard loadIOKit() else { emit("SIO: no IOKit"); return }
-        let names = ["AppleSmartIO2", "AppleSmartIO", "AppleASCWrapV6", "AppleASCWrap"]
+        let names = ["AppleSmartIO2", "AppleSmartIO", "AppleA7IOP-ASCWrap-v6", "AppleA7IOP",
+                     "ASIOKit", "RTBuddyFirmwareService", "RTBuddyFirmwareBundle", "RTBuddy"]
         let offs: [(String, UInt64)] = [("+0x10", 0x10), ("+0x18", 0x18), ("+0x28", 0x28),
                                         ("+0x90", 0x90), ("+0x98", 0x98), ("+0xa0", 0xa0),
                                         ("+0xa8", 0xa8), ("+0x838", 0x838), ("+0x850", 0x850)]
@@ -1027,6 +1029,59 @@ final class AGXUATProbe {
             }
         }
         emit("SIO: done")
+    }
+
+    /// Scan the kernel's DRAM alias for the ASCv6 firmware signature. The
+    /// signature is the unique 32-byte string "MMU out of tables: %zu,%zu\0MMU p"
+    /// at VA 0x1b46d in the firmware __TEXT; the two offsets cover a loader
+    /// that maps either the segments only or the whole Mach-O.
+    private func smartIOFirmwareScan() {
+        let slide = laramgr.shared.kernslide != 0 ? laramgr.shared.kernslide : ds_get_kernel_slide()
+        let rt = kread64(K.uatPhysRangeGlobal &+ slide)
+        guard isKernelPtr(rt) else { emit("FW: no range table"); return }
+        var ranges: [PhysRange] = []
+        var off = 0
+        while off < 0x100 && ranges.count < 16 {
+            let start = kread64(rt &+ UInt64(off))
+            let virt = kread64(rt &+ UInt64(off + 8))
+            let pages = UInt64(kread32(rt &+ UInt64(off + 0x10)))
+            if start == 0 && virt == 0 && pages == 0 { break }
+            if pages != 0 && pages < 0x100000 && start != 0 && isKernelPtr(virt) {
+                ranges.append(PhysRange(start: start, virt: virt, pages: pages))
+            }
+            off += 0x18
+        }
+        guard let r = ranges.max(by: { $0.pages < $1.pages }) else {
+            emit("FW: no ranges"); return
+        }
+        let sig: [UInt8] = [0x4d, 0x4d, 0x55, 0x20, 0x6f, 0x75, 0x74, 0x20,
+                            0x6f, 0x66, 0x20, 0x74, 0x61, 0x62, 0x6c, 0x65,
+                            0x73, 0x3a, 0x20, 0x25, 0x7a, 0x75, 0x2c, 0x25,
+                            0x7a, 0x75, 0x00, 0x4d, 0x4d, 0x55, 0x20, 0x70]
+        let span = r.pages << 14
+        let limitPages = min(r.pages, 0x20000)  // first 2 GB
+        var hits = 0
+        var buf = [UInt8](repeating: 0, count: 32)
+        let offsets: [UInt64] = [0x1b46d, 0x1f46d]
+        for o in offsets {
+            var i: UInt64 = 0
+            while i < limitPages {
+                let delta = i * 0x4000
+                if delta &+ o &+ 32 > span { break }
+                let va = r.virt &+ delta &+ o
+                buf.withUnsafeMutableBytes { raw in
+                    ds_kread(va, raw.baseAddress!, 32)
+                }
+                if buf.elementsEqual(sig) {
+                    emit(String(format: "FW: SIGNATURE PA=0x%llx VA=0x%llx off=0x%llx base=0x%llx",
+                                r.start &+ delta, va, o, r.start &+ delta &- o))
+                    hits += 1
+                }
+                i += 1
+            }
+            if hits > 0 { break }
+        }
+        emit("FW: scan done hits=\(hits) pages=\(limitPages)")
     }
 
     private func expectedTranslator(_ slide: UInt64) -> UInt64 {

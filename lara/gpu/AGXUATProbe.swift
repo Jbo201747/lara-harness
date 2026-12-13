@@ -157,7 +157,7 @@ final class AGXUATProbe {
         emit(String(format: "kernbase=0x%llx slide=0x%llx", kernbase, slide))
 
         if focusOnly {
-            smartIOPortScan()
+            smartIOPortKobjectFind()
             smartIODTClassProbe()
             smartIODARTRoute()
             smartIOAscRoute()
@@ -1207,6 +1207,63 @@ final class AGXUATProbe {
     /// preloaded-firmware descriptor fields.
     /// Ask the IORegistry for the SIO DT node and its driver class instead of
     /// guessing kext class names.
+    /// +0x50 is ip_receiver (an ipc_space), not ip_kobject. Find the real
+    /// ip_kobject by scanning the whole port for a field whose target's vptr
+    /// equals a known kext vtable.
+    private func smartIOPortKobjectFind() {
+        emit("KO: start")
+        guard loadIOKit() else { emit("KO: no IOKit"); return }
+        let slide = ds_get_kernel_slide()
+        let expected: [(String, UInt64)] = [
+            ("AppleSmartIO",  0xffff_fff0_07d5_92d0 &+ slide),
+            ("AppleT8110DART", 0xffff_fff0_07d6_32d8 &+ slide),
+            ("AppleASCWrapV6", 0xffff_fff0_07b3_2aa0 &+ slide),
+            ("ASCWrapV6SISP",  0xffff_fff0_07b3_3300 &+ slide),
+        ]
+        let names = ["AppleSmartIO", "AppleT8110DART"]
+        for name in names {
+            guard let m = name.withCString({ ioServiceMatching?($0) }),
+                  let getServices = ioServiceGetMatchingServices else { continue }
+            var iter: UInt32 = 0
+            guard getServices(0, m, &iter) == 0 else { continue }
+            var seen = 0
+            var scannedSio = false
+            while seen < 32 && !scannedSio {
+                let svc = ioIteratorNext?(iter) ?? 0
+                if svc == 0 { break }
+                seen += 1
+                var pathBuf = [CChar](repeating: 0, count: 512)
+                _ = "IOService".withCString { plane in
+                    ioRegistryEntryGetPath?(svc, plane, &pathBuf)
+                }
+                let path = pathBuf.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
+                if name == "AppleT8110DART" && !path.contains("dart-sio") {
+                    _ = ioObjectRelease?(svc)
+                    continue
+                }
+                let port = task_get_ipc_port_object(ds_get_our_task(), svc)
+                emit(String(format: "KO: %@ port=0x%llx path=%@", name, port, path))
+                if plausibleKernelVA(port) {
+                    for off in stride(from: UInt64(0x40), through: 0x600, by: 8) {
+                        let raw = kread64(port &+ off)
+                        let cands = [ds_kreadptr(port &+ off), canonicalize(raw)]
+                        for cand in cands where plausibleKernelVA(cand) {
+                            let vp = ds_kreadptr(cand)
+                            for (tag, exp) in expected where vp == exp {
+                                emit(String(format: "KO: MATCH %@ off=0x%llx cand=0x%llx vp=0x%llx (%@)",
+                                            name, off, cand, vp, tag))
+                            }
+                        }
+                    }
+                }
+                if name == "AppleT8110DART" { scannedSio = true }
+                _ = ioObjectRelease?(svc)
+            }
+            _ = ioObjectRelease?(iter)
+        }
+        emit("KO: done")
+    }
+
     /// The handoff's ipc_port.ip_kobject=0x50 is wrong for xnu-12377
     /// (ip_kobject follows ipc_mqueue, much deeper). Scan the port's aligned
     /// pointer fields and print each candidate target's vptr; the field whose

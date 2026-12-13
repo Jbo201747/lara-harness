@@ -44,6 +44,25 @@ kernel void agxuat_touch(device uint *p [[buffer(0)]],
 }
 
 /*
+ * Raw 64-bit GPU VA write/read, transplanted from murk-sus/F1OOB-PoC
+ * (metal_cross_object_write: wr64/rd64). The buffer binding is only used as
+ * the base pointer; `delta` reaches an address the Metal driver never saw, so
+ * the driver does not install or retain a mapping for it. Used to exercise a
+ * page-table entry installed by the probe.
+ */
+kernel void wr64(device ulong *buf [[buffer(0)]],
+                 constant long &delta [[buffer(1)]],
+                 constant ulong &val [[buffer(2)]]) {
+    buf[delta / 8] = val;
+}
+
+kernel void rd64(device ulong *buf [[buffer(0)]],
+                 constant long &delta [[buffer(1)]],
+                 device ulong *out [[buffer(2)]]) {
+    out[0] = buf[delta / 8];
+}
+
+/*
  * Split gate/target UAF probe.
  *
  * g is the live app-group gate page (0 started, 1 go, 3 done, 4 timeout).

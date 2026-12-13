@@ -1199,46 +1199,71 @@ final class AGXUATProbe {
     /// preloaded-firmware descriptor fields.
     private func smartIOAscRoute() {
         emit("ASC: start")
-        guard loadIOKit(),
-              let m = "AppleASCWrapV6".withCString({ ioServiceMatching?($0) }),
-              let getServices = ioServiceGetMatchingServices else {
-            emit("ASC: no IOKit"); return
-        }
-        var iter: UInt32 = 0
-        guard getServices(0, m, &iter) == 0 else { emit("ASC: iterator failed"); return }
-        var seen = 0
-        while seen < 32 {
-            let svc = ioIteratorNext?(iter) ?? 0
-            if svc == 0 { break }
-            seen += 1
-            var pathBuf = [CChar](repeating: 0, count: 512)
-            _ = "IOService".withCString { plane in
-                ioRegistryEntryGetPath?(svc, plane, &pathBuf)
-            }
-            let path = pathBuf.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
-            let kobj = task_get_ipc_port_kobject(ds_get_our_task(), svc)
-            emit(String(format: "ASC: svc=0x%x path=%@ kobj=0x%llx", svc, path, kobj))
-            if plausibleKernelVA(kobj) {
-                let vptr = ds_kreadptr(kobj)
-                let expected = 0xffff_fff0_07b3_2aa0 &+ ds_get_kernel_slide()
-                emit(String(format: "ASC: vptr=0x%llx expected=0x%llx %@", vptr, expected,
-                            vptr == expected ? "MATCH" : "MISMATCH"))
-                if vptr == expected && path.lowercased().contains("sio") {
-                    dumpWords(kobj, 0x1a0, label: "ASC.obj")
-                    for off in [UInt64(0xb0), 0xb8, 0x100, 0x108, 0x138, 0x140,
-                                0x178, 0x188, 0x190, 0x198, 0x1a0] {
-                        let p = ds_kreadptr(kobj &+ off)
-                        emit(String(format: "ASC: +0x%llx=0x%llx", off, p))
-                        if plausibleKernelVA(p) {
-                            rawDumpWords(p, 0x40, label: "ASC.+\(off)")
+        guard loadIOKit() else { emit("ASC: no IOKit"); return }
+        let classes: [(String, UInt64)] = [
+            ("AppleASCWrapV6",     0xffff_fff0_07b3_2aa0),
+            ("AppleASCWrapV6SISP", 0xffff_fff0_07b3_3300),
+            ("AppleASCWrapV6SEP",  0xffff_fff0_07b3_3240),
+        ]
+        let slide = ds_get_kernel_slide()
+        for (cls, unslid) in classes {
+            guard let m = cls.withCString({ ioServiceMatching?($0) }),
+                  let getServices = ioServiceGetMatchingServices else { continue }
+            var iter: UInt32 = 0
+            guard getServices(0, m, &iter) == 0 else { continue }
+            var seen = 0
+            while seen < 16 {
+                let svc = ioIteratorNext?(iter) ?? 0
+                if svc == 0 { break }
+                seen += 1
+                var pathBuf = [CChar](repeating: 0, count: 512)
+                _ = "IOService".withCString { plane in
+                    ioRegistryEntryGetPath?(svc, plane, &pathBuf)
+                }
+                let path = pathBuf.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
+                let kobj = task_get_ipc_port_kobject(ds_get_our_task(), svc)
+                emit(String(format: "ASC: %@ path=%@ kobj=0x%llx", cls, path, kobj))
+                if plausibleKernelVA(kobj) {
+                    let vptr = ds_kreadptr(kobj)
+                    let expected = unslid &+ slide
+                    emit(String(format: "ASC:   vptr=0x%llx expected=0x%llx %@",
+                                vptr, expected, vptr == expected ? "MATCH" : "MISMATCH"))
+                    if vptr == expected && path.lowercased().contains("sio") {
+                        dumpWords(kobj, 0x1b0, label: "ASC.obj")
+                        let regs = ds_kreadptr(kobj &+ 0x100)
+                        emit(String(format: "ASC: regs(+0x100)=0x%llx", regs))
+                        if plausibleKernelVA(regs) {
+                            rawDumpWords(regs, 0x40, label: "ASC.regs")
+                            for off in [UInt64(0x1b46d), 0x1f46d, 0x0] {
+                                var buf = [UInt8](repeating: 0, count: 32)
+                                buf.withUnsafeMutableBytes { raw in
+                                    ds_kread(regs &+ off, raw.baseAddress!, 32)
+                                }
+                                let printable = buf.allSatisfy { $0 == 0 || (32...126).contains($0) }
+                                if printable {
+                                    let s = String(bytes: buf, encoding: .utf8) ?? ""
+                                    emit("ASC: read +0x\(String(off, radix: 16)) = \"\(s)\"")
+                                } else {
+                                    let hexs = buf.map { String(format: "%02x", $0) }.joined()
+                                    emit("ASC: read +0x\(String(off, radix: 16)) = \(hexs)")
+                                }
+                            }
+                        }
+                        for off in [UInt64(0xb0), 0xb8, 0x138, 0x140] {
+                            let p = ds_kreadptr(kobj &+ off)
+                            emit(String(format: "ASC: +0x%llx=0x%llx", off, p))
+                            if plausibleKernelVA(p) {
+                                rawDumpWords(p, 0x40, label: "ASC.+\(off)")
+                            }
                         }
                     }
                 }
+                _ = ioObjectRelease?(svc)
             }
-            _ = ioObjectRelease?(svc)
+            _ = ioObjectRelease?(iter)
+            emit("ASC: \(cls) services=\(seen)")
         }
-        _ = ioObjectRelease?(iter)
-        emit("ASC: done services=\(seen)")
+        emit("ASC: done")
     }
 
     /// Scan the kernel's DRAM alias for the ASCv6 firmware signature. The

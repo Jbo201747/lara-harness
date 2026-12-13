@@ -103,6 +103,8 @@ final class AGXUATProbe {
 
     // Temporary: only dump task-struct fields; never dereference them.
     private let diagnosticsOnly = true
+    // Focused SIO/DART object check; skips the long AGX/Metal diagnostics.
+    private let focusOnly = true
 
     private let emit: (String) -> Void
 
@@ -112,6 +114,7 @@ final class AGXUATProbe {
     private typealias IOIteratorNextFn = @convention(c) (UInt32) -> UInt32
     private typealias IOObjectReleaseFn = @convention(c) (UInt32) -> Int32
     private typealias IORegistryEntryGetNameFn = @convention(c) (UInt32, UnsafeMutablePointer<CChar>?) -> Int32
+    private typealias IORegistryEntryGetPathFn = @convention(c) (UInt32, UnsafePointer<CChar>?, UnsafeMutablePointer<CChar>?) -> Int32
     private typealias MachPortKobjectFn = @convention(c) (UInt32, UInt32,
                                                           UnsafeMutablePointer<UInt32>?,
                                                           UnsafeMutablePointer<UInt64>?) -> Int32
@@ -123,6 +126,7 @@ final class AGXUATProbe {
     private var ioIteratorNext: IOIteratorNextFn?
     private var ioObjectRelease: IOObjectReleaseFn?
     private var ioRegistryEntryGetName: IORegistryEntryGetNameFn?
+    private var ioRegistryEntryGetPath: IORegistryEntryGetPathFn?
     private var machPortKobject: MachPortKobjectFn?
     private var dartCandidates: [UInt64] = []
 
@@ -145,6 +149,13 @@ final class AGXUATProbe {
         let kernbase = laramgr.shared.kernbase != 0 ? laramgr.shared.kernbase : ds_get_kernel_base()
         let slide = laramgr.shared.kernslide != 0 ? laramgr.shared.kernslide : ds_get_kernel_slide()
         emit(String(format: "kernbase=0x%llx slide=0x%llx", kernbase, slide))
+
+        if focusOnly {
+            smartIODARTRoute()
+            smartIOAscRoute()
+            emit("FOCUS: done")
+            return
+        }
 
         guard let dev = MTLCreateSystemDefaultDevice() else {
             emit("ERROR: no Metal device")
@@ -1124,9 +1135,19 @@ final class AGXUATProbe {
             var nameBuf = [CChar](repeating: 0, count: 128)
             _ = ioRegistryEntryGetName?(svc, &nameBuf)
             let name = nameBuf.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
+            var pathBuf = [CChar](repeating: 0, count: 512)
+            _ = "IOService".withCString { plane in
+                ioRegistryEntryGetPath?(svc, plane, &pathBuf)
+            }
+            let path = pathBuf.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
             let kobj = task_get_ipc_port_kobject(ds_get_our_task(), svc)
-            emit(String(format: "DART: svc=0x%x %@ kobj=0x%llx", svc, name, kobj))
+            emit(String(format: "DART: svc=0x%x %@ path=%@ kobj=0x%llx", svc, name, path, kobj))
             if plausibleKernelVA(kobj) {
+                let vptr = ds_kreadptr(kobj)
+                let expected = 0xffff_fff0_07d6_32d8 &+ ds_get_kernel_slide()
+                emit(String(format: "DART: vptr=0x%llx expected=0x%llx %@", vptr, expected,
+                            vptr == expected ? "MATCH" : "MISMATCH"))
+                guard vptr == expected else { _ = ioObjectRelease?(svc); continue }
                 let ninst = kread32(kobj &+ 0x9b4)
                 let arr = kread64(kobj &+ 0xc98)
                 let alloc = kread64(kobj &+ 0xc50)
@@ -1170,6 +1191,54 @@ final class AGXUATProbe {
                         back == orig ? "STUCK" : "REVERTED"))
             break
         }
+    }
+
+    /// AppleASCWrapV6 is the SIO's ASC driver. Object size 0x1a8; vtable
+    /// 0xfffffff007b32aa0 (from the class alloc constructor). +0x138 is the
+    /// IOMapper passed to _dartMapiBootFirmware; +0xb0/+0x178/+0x188 are the
+    /// preloaded-firmware descriptor fields.
+    private func smartIOAscRoute() {
+        emit("ASC: start")
+        guard loadIOKit(),
+              let m = "AppleASCWrapV6".withCString({ ioServiceMatching?($0) }),
+              let getServices = ioServiceGetMatchingServices else {
+            emit("ASC: no IOKit"); return
+        }
+        var iter: UInt32 = 0
+        guard getServices(0, m, &iter) == 0 else { emit("ASC: iterator failed"); return }
+        var seen = 0
+        while seen < 32 {
+            let svc = ioIteratorNext?(iter) ?? 0
+            if svc == 0 { break }
+            seen += 1
+            var pathBuf = [CChar](repeating: 0, count: 512)
+            _ = "IOService".withCString { plane in
+                ioRegistryEntryGetPath?(svc, plane, &pathBuf)
+            }
+            let path = pathBuf.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
+            let kobj = task_get_ipc_port_kobject(ds_get_our_task(), svc)
+            emit(String(format: "ASC: svc=0x%x path=%@ kobj=0x%llx", svc, path, kobj))
+            if plausibleKernelVA(kobj) {
+                let vptr = ds_kreadptr(kobj)
+                let expected = 0xffff_fff0_07b3_2aa0 &+ ds_get_kernel_slide()
+                emit(String(format: "ASC: vptr=0x%llx expected=0x%llx %@", vptr, expected,
+                            vptr == expected ? "MATCH" : "MISMATCH"))
+                if vptr == expected && path.lowercased().contains("sio") {
+                    dumpWords(kobj, 0x1a0, label: "ASC.obj")
+                    for off in [UInt64(0xb0), 0xb8, 0x100, 0x108, 0x138, 0x140,
+                                0x178, 0x188, 0x190, 0x198, 0x1a0] {
+                        let p = ds_kreadptr(kobj &+ off)
+                        emit(String(format: "ASC: +0x%llx=0x%llx", off, p))
+                        if plausibleKernelVA(p) {
+                            rawDumpWords(p, 0x40, label: "ASC.+\(off)")
+                        }
+                    }
+                }
+            }
+            _ = ioObjectRelease?(svc)
+        }
+        _ = ioObjectRelease?(iter)
+        emit("ASC: done services=\(seen)")
     }
 
     /// Scan the kernel's DRAM alias for the ASCv6 firmware signature. The
@@ -1538,6 +1607,9 @@ final class AGXUATProbe {
         }
         if let nm = dlsym(handle, "IORegistryEntryGetName") {
             ioRegistryEntryGetName = unsafeBitCast(nm, to: IORegistryEntryGetNameFn.self)
+        }
+        if let gp = dlsym(handle, "IORegistryEntryGetPath") {
+            ioRegistryEntryGetPath = unsafeBitCast(gp, to: IORegistryEntryGetPathFn.self)
         }
         return true
     }

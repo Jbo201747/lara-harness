@@ -894,7 +894,27 @@ final class AGXUATProbe {
                     for pd in 0..<2048 {
                         let e2 = kread64(l2b &+ UInt64(pd * 8))
                         guard (e2 & 1) != 0 else { continue }
-                        if (e2 & 2) != 0 { tables2 += 1; continue }
+                        if (e2 & 2) != 0 {
+                            tables2 += 1
+                            if let l3b = pa2va(e2 & 0x0000_ffff_ffff_c000, ranges) {
+                                for pt in 0..<2048 {
+                                    let e3 = kread64(l3b &+ UInt64(pt * 8))
+                                    guard (e3 & 1) != 0 else { continue }
+                                    let pa = e3 & 0x0000_ffff_ffff_c000
+                                    let va = (bit39 << 39) &+ (UInt64(pc) << 36)
+                                        &+ (UInt64(pd) << 25) &+ (UInt64(pt) << 14)
+                                    for (tag, target) in [("L3", l3pa), ("L2", l2e & 0x0000_ffff_ffff_c000),
+                                                          ("L1", l1e & 0x0000_ffff_ffff_c000)] {
+                                        if pa == target {
+                                            emit(String(format: "T1: FOUND %@ %@ page va=0x%llx targetVA=0x%llx",
+                                                        label, tag, va, va &+ 0x2000))
+                                            found2 = true
+                                        }
+                                    }
+                                }
+                            }
+                            continue
+                        }
                         let pa = e2 & 0x0000_ffff_ffff_c000
                         let va = (bit39 << 39) &+ (UInt64(pc) << 36) &+ (UInt64(pd) << 25)
                         for (tag, target) in [("L3", l3pa), ("L2", l2e & 0x0000_ffff_ffff_c000),

@@ -157,6 +157,7 @@ final class AGXUATProbe {
         emit(String(format: "kernbase=0x%llx slide=0x%llx", kernbase, slide))
 
         if focusOnly {
+            smartIOPortScan()
             smartIODTClassProbe()
             smartIODARTRoute()
             smartIOAscRoute()
@@ -1206,6 +1207,53 @@ final class AGXUATProbe {
     /// preloaded-firmware descriptor fields.
     /// Ask the IORegistry for the SIO DT node and its driver class instead of
     /// guessing kext class names.
+    /// The handoff's ipc_port.ip_kobject=0x50 is wrong for xnu-12377
+    /// (ip_kobject follows ipc_mqueue, much deeper). Scan the port's aligned
+    /// pointer fields and print each candidate target's vptr; the field whose
+    /// target has the DART/AppleSmartIO vtable is the real kobject.
+    private func smartIOPortScan() {
+        emit("PORT: start")
+        guard loadIOKit() else { emit("PORT: no IOKit"); return }
+        let names = ["AppleSmartIO", "AppleT8110DART"]
+        for name in names {
+            guard let m = name.withCString({ ioServiceMatching?($0) }),
+                  let getServices = ioServiceGetMatchingServices else { continue }
+            var iter: UInt32 = 0
+            guard getServices(0, m, &iter) == 0 else { continue }
+            var seen = 0
+            while seen < 4 {
+                let svc = ioIteratorNext?(iter) ?? 0
+                if svc == 0 { break }
+                seen += 1
+                var pathBuf = [CChar](repeating: 0, count: 512)
+                _ = "IOService".withCString { plane in
+                    ioRegistryEntryGetPath?(svc, plane, &pathBuf)
+                }
+                let path = pathBuf.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
+                if name == "AppleT8110DART" && !path.contains("dart-sio") {
+                    _ = ioObjectRelease?(svc)
+                    continue
+                }
+                let port = task_get_ipc_port_object(ds_get_our_task(), svc)
+                emit(String(format: "PORT: %@ path=%@ port=0x%llx", name, path, port))
+                if plausibleKernelVA(port) {
+                    for off in stride(from: UInt64(0x40), through: 0x200, by: 8) {
+                        let raw = kread64(port &+ off)
+                        let cand = ds_kreadptr(port &+ off)
+                        if plausibleKernelVA(cand) {
+                            let vp = ds_kreadptr(cand)
+                            emit(String(format: "PORT: +0x%llx raw=0x%llx cand=0x%llx vp=0x%llx",
+                                        off, raw, cand, vp))
+                        }
+                    }
+                }
+                _ = ioObjectRelease?(svc)
+            }
+            _ = ioObjectRelease?(iter)
+        }
+        emit("PORT: done")
+    }
+
     private func smartIODTClassProbe() {
         emit("DT: start")
         guard loadIOKit(), let fromPath = ioRegistryEntryFromPath else {

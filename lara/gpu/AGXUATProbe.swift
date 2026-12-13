@@ -1307,7 +1307,7 @@ final class AGXUATProbe {
                                 let s = String(bytes: buf, encoding: .utf8) ?? ""
                                 emit("CONF: read +0x\(String(off, radix: 16)) = \"\(s)\"")
                             } else {
-                                let hexs = buf.map { String(format: "%02x", UInt32(String(format: "%02x", $0))) }.joined()
+                                let hexs = buf.map { String(format: "%02x", UInt32($0)) }.joined()
                                 emit("CONF: read +0x\(String(off, radix: 16)) = \(hexs)")
                             }
                         }
@@ -1370,7 +1370,7 @@ final class AGXUATProbe {
             guard vp == expected else { return }
             if dumpIvars {
                 for off in [UInt64(0x90), 0x98, 0xa0, 0xa8, 0x838, 0x850] {
-                    let p = safeKread(kobj &+ off).map { canonicalize(.map(canonicalize)) } ?? 0
+                    let p = safeKread(kobj &+ off).map { canonicalize($0) } ?? 0
                     emit(String(format: "CONF2: %@+0x%llx = 0x%llx", label, off, p))
                 }
             }
@@ -1421,11 +1421,11 @@ final class AGXUATProbe {
                                             rawvp, vp, expDart, vp == expDart ? "MATCH" : "MISMATCH"))
                                 if vp == expDart {
                                     let ninst = safeKread32(kobj &+ 0x9b4) ?? 0
-                                    let arr = safeKread(kobj &+ 0xc98).map { canonicalize(.map(canonicalize)) } ?? 0
+                                    let arr = safeKread(kobj &+ 0xc98).map { canonicalize($0) } ?? 0
                                     emit(String(format: "CONF2: DART ninst=0x%x arr=0x%llx", ninst, arr))
                                     if plausibleKernelVA(arr) && ninst > 0 && ninst < 32 {
                                         for i in 0..<Int(ninst) {
-                                            let pt = safeKread(arr &+ UInt64(i * 0x20) &+ 0x10).map { canonicalize(.map(canonicalize)) } ?? 0
+                                            let pt = safeKread(arr &+ UInt64(i * 0x20) &+ 0x10).map { canonicalize($0) } ?? 0
                                             emit(String(format: "CONF2: DART i%d pt=0x%llx", i, pt))
                                         }
                                     }
@@ -1473,7 +1473,7 @@ final class AGXUATProbe {
                                         let s = String(bytes: sig, encoding: .utf8) ?? ""
                                         emit("CONF2: read +0x\(String(off, radix: 16)) = \"\(s)\"")
                                     } else {
-                                        emit("CONF2: read +0x\(String(off, radix: 16)) = \(sig.map { String(format: "%02x", UInt32(String(format: "%02x", $0))) }.joined())")
+                                        emit("CONF2: read +0x\(String(off, radix: 16)) = \(sig.map { String(format: "%02x", UInt32($0)) }.joined())")
                                     }
                                 }
                             }
@@ -1672,7 +1672,7 @@ final class AGXUATProbe {
                                     let s = String(bytes: buf, encoding: .utf8) ?? ""
                                     emit("ASC: read +0x\(String(off, radix: 16)) = \"\(s)\"")
                                 } else {
-                                    let hexs = buf.map { String(format: "%02x", UInt32(String(format: "%02x", $0))) }.joined()
+                                    let hexs = buf.map { String(format: "%02x", UInt32($0)) }.joined()
                                     emit("ASC: read +0x\(String(off, radix: 16)) = \(hexs)")
                                 }
                             }

@@ -203,6 +203,7 @@ final class AGXUATProbe {
             agxObjectGraph(vaA: vaA, vaB: vaB)
             agxUATWalk(vaA: vaA, vaB: vaB, vaC: vaC)
             agxTTBR1Search(a: a, vaA: vaA, mA: K.markerA)
+            smartIOProbe()
             emit("DIAG: done")
             return
         }
@@ -992,6 +993,40 @@ final class AGXUATProbe {
             }
         }
         agx_close(ac)
+    }
+
+    /// Read-only SmartIO probe: resolve AppleSmartIO/AppleSmartIO2 and dump the
+    /// ivars that may point at the RTBuddy endpoint and loaded firmware.
+    private func smartIOProbe() {
+        emit("SIO: start")
+        guard loadIOKit() else { emit("SIO: no IOKit"); return }
+        let names = ["AppleSmartIO2", "AppleSmartIO", "AppleASCWrapV6", "AppleASCWrap"]
+        let offs: [(String, UInt64)] = [("+0x10", 0x10), ("+0x18", 0x18), ("+0x28", 0x28),
+                                        ("+0x90", 0x90), ("+0x98", 0x98), ("+0xa0", 0xa0),
+                                        ("+0xa8", 0xa8), ("+0x838", 0x838), ("+0x850", 0x850)]
+        for name in names {
+            guard let m = name.withCString({ ioServiceMatching?($0) }) else { continue }
+            let svc = ioServiceGetMatchingService?(0, m) ?? 0
+            emit(String(format: "SIO: %@ service=0x%x", name, svc))
+            if svc == 0 { continue }
+            let kobj = task_get_ipc_port_kobject(ds_get_our_task(), svc)
+            emit(String(format: "SIO: %@ kobj=0x%llx", name, kobj))
+            guard isKernelPtr(kobj) else { continue }
+            dumpWords(kobj, 0x80, label: "SIO.\(name)")
+            for (tag, off) in offs {
+                let p = ds_kreadptr(kobj &+ off)
+                emit(String(format: "SIO: %@%@=0x%llx", name, tag, p))
+                if isKernelPtr(p) {
+                    let hdr = kread32(p)
+                    emit(String(format: "SIO: %@%@[0]=0x%x", name, tag, hdr))
+                    if hdr == 0xfeedfacf || hdr == 0xcffaedfe {
+                        emit("SIO: \(name)\(tag) MACH-O header")
+                    }
+                    dumpWords(p, 0x40, label: "SIO.\(name)\(tag)")
+                }
+            }
+        }
+        emit("SIO: done")
     }
 
     private func expectedTranslator(_ slide: UInt64) -> UInt64 {

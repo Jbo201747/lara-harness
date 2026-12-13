@@ -1081,8 +1081,14 @@ final class AGXUATProbe {
             // These values came from a live kernel object; read one qword
             // directly (isKernelPtr rejects the 0xffffffde... heap range).
             if plausibleKernelVA(ap) {
-                let q = ds_kread64(ap)
-                emit(String(format: "SEG: ap[%d][0]=0x%llx", idx, q))
+                rawDumpWords(ap, 0x40, label: "SEG.ap[\(idx)]")
+                // B40 showed {IOVA, 0, physmap-KVA, 0}: follow the KVA for
+                // 0x20 bytes. This is the AP view of the SIO DMA buffer.
+                let kva = kread64(ap &+ 0x10)
+                emit(String(format: "SEG: ap[%d].kva=0x%llx", idx, kva))
+                if kva >= 0xffff_fff0_0000_0000 {
+                    rawDumpWords(kva, 0x20, label: "SEG.kva[\(idx)]")
+                }
             }
         }
         emit(String(format: "SEG: slide=0x%llx kobjv=0x%llx epv=0x%llx segv=0x%llx",

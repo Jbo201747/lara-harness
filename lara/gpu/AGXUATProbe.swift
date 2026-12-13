@@ -115,6 +115,9 @@ final class AGXUATProbe {
     private typealias IOObjectReleaseFn = @convention(c) (UInt32) -> Int32
     private typealias IORegistryEntryGetNameFn = @convention(c) (UInt32, UnsafeMutablePointer<CChar>?) -> Int32
     private typealias IORegistryEntryGetPathFn = @convention(c) (UInt32, UnsafePointer<CChar>?, UnsafeMutablePointer<CChar>?) -> Int32
+    private typealias IORegistryEntryFromPathFn = @convention(c) (UInt32, UnsafePointer<CChar>?) -> UInt32
+    private typealias IOObjectGetClassFn = @convention(c) (UInt32, UnsafeMutablePointer<CChar>?) -> Int32
+    private typealias IORegistryEntryGetChildEntryFn = @convention(c) (UInt32, UnsafePointer<CChar>?, UnsafeMutablePointer<UInt32>?) -> Int32
     private typealias MachPortKobjectFn = @convention(c) (UInt32, UInt32,
                                                           UnsafeMutablePointer<UInt32>?,
                                                           UnsafeMutablePointer<UInt64>?) -> Int32
@@ -127,6 +130,9 @@ final class AGXUATProbe {
     private var ioObjectRelease: IOObjectReleaseFn?
     private var ioRegistryEntryGetName: IORegistryEntryGetNameFn?
     private var ioRegistryEntryGetPath: IORegistryEntryGetPathFn?
+    private var ioRegistryEntryFromPath: IORegistryEntryFromPathFn?
+    private var ioObjectGetClass: IOObjectGetClassFn?
+    private var ioRegistryEntryGetChildEntry: IORegistryEntryGetChildEntryFn?
     private var machPortKobject: MachPortKobjectFn?
     private var dartCandidates: [UInt64] = []
 
@@ -151,6 +157,7 @@ final class AGXUATProbe {
         emit(String(format: "kernbase=0x%llx slide=0x%llx", kernbase, slide))
 
         if focusOnly {
+            smartIODTClassProbe()
             smartIODARTRoute()
             smartIOAscRoute()
             emit("FOCUS: done")
@@ -1197,6 +1204,46 @@ final class AGXUATProbe {
     /// 0xfffffff007b32aa0 (from the class alloc constructor). +0x138 is the
     /// IOMapper passed to _dartMapiBootFirmware; +0xb0/+0x178/+0x188 are the
     /// preloaded-firmware descriptor fields.
+    /// Ask the IORegistry for the SIO DT node and its driver class instead of
+    /// guessing kext class names.
+    private func smartIODTClassProbe() {
+        emit("DT: start")
+        guard loadIOKit(), let fromPath = ioRegistryEntryFromPath else {
+            emit("DT: no IOKit"); return
+        }
+        let paths = ["IODeviceTree:/arm-io/sio",
+                     "IODeviceTree:/arm-io/sio/iop-sio-nub",
+                     "IODeviceTree:/arm-io/sio/iop-sio-nub/sio-dma",
+                     "IODeviceTree:/arm-io/dart-sio"]
+        for p in paths {
+            let e = p.withCString { fromPath(0, $0) }
+            var cls = [CChar](repeating: 0, count: 128)
+            if e != 0 { _ = ioObjectGetClass?(e, &cls) }
+            let clsStr = cls.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
+            emit(String(format: "DT: %@ entry=0x%x class=%@", p, e, clsStr))
+            if e != 0 {
+                var child: UInt32 = 0
+                let r = "IOService".withCString { plane in
+                    ioRegistryEntryGetChildEntry?(e, plane, &child)
+                }
+                if r == 0 && child != 0 {
+                    var ccls = [CChar](repeating: 0, count: 128)
+                    _ = ioObjectGetClass?(child, &ccls)
+                    let cclsStr = ccls.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
+                    var cpath = [CChar](repeating: 0, count: 512)
+                    _ = "IOService".withCString { plane in
+                        ioRegistryEntryGetPath?(child, plane, &cpath)
+                    }
+                    let cpathStr = cpath.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
+                    emit("DT:   child class=\(cclsStr) path=\(cpathStr)")
+                    _ = ioObjectRelease?(child)
+                }
+                _ = ioObjectRelease?(e)
+            }
+        }
+        emit("DT: done")
+    }
+
     private func smartIOAscRoute() {
         emit("ASC: start")
         guard loadIOKit() else { emit("ASC: no IOKit"); return }
@@ -1635,6 +1682,15 @@ final class AGXUATProbe {
         }
         if let gp = dlsym(handle, "IORegistryEntryGetPath") {
             ioRegistryEntryGetPath = unsafeBitCast(gp, to: IORegistryEntryGetPathFn.self)
+        }
+        if let fp = dlsym(handle, "IORegistryEntryFromPath") {
+            ioRegistryEntryFromPath = unsafeBitCast(fp, to: IORegistryEntryFromPathFn.self)
+        }
+        if let gc = dlsym(handle, "IOObjectGetClass") {
+            ioObjectGetClass = unsafeBitCast(gc, to: IOObjectGetClassFn.self)
+        }
+        if let ce = dlsym(handle, "IORegistryEntryGetChildEntry") {
+            ioRegistryEntryGetChildEntry = unsafeBitCast(ce, to: IORegistryEntryGetChildEntryFn.self)
         }
         return true
     }

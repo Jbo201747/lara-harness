@@ -39,38 +39,18 @@ final class GPURaceHarness: ObservableObject {
         running = true
         lines.removeAll()
 
-        // A fresh file per run. The old fixed path silently kept stale
-        // content, which made B64/B65 runs unreadable.
-        let mediaRoot = "/var/mobile/Media"
-        let stamp = String(Int(Date().timeIntervalSince1970 * 1000))
-        let name = "lara_probe_\(stamp)_s\(step).log"
-        let candidates = [
-            mediaRoot + "/" + name,
-            NSHomeDirectory() + "/Documents/" + name,
-            NSTemporaryDirectory() + name,
-        ]
-        var chosen = ""
-        for p in candidates {
+        // Append-only, pre-created files on Media. A brand-new file's directory
+        // entry can be lost on a panic; appended lines with fsync are durable.
+        // Both paths are pushed by the install step, and recreated here if the
+        // app runs on a device where they are missing.
+        let probeLog = "/var/mobile/Media/lara_probe.log"
+        let phaseLog = "/var/mobile/Media/lara_phase.log"
+        for p in [probeLog, phaseLog] where !FileManager.default.fileExists(atPath: p) {
             _ = FileManager.default.createFile(atPath: p, contents: Data())
-            if let fh = FileHandle(forWritingAtPath: p) {
-                let ts = ISO8601DateFormatter().string(from: Date())
-                let header = "[\(ts)] LOG: start file=\(p) step=\(step)\n"
-                fh.write(Data(header.utf8))
-                fh.synchronizeFile()
-                fh.closeFile()
-                chosen = p
-                break
-            }
         }
-        if chosen.isEmpty {
-            // Keep a path so per-line writes still report the failure site.
-            chosen = candidates[0]
-        }
-        agxLogPath = chosen
-        // Make the newest path discoverable without guessing the timestamp.
-        let latest = mediaRoot + "/lara_probe_latest.txt"
-        try? Data((chosen + "\n").utf8).write(to: URL(fileURLWithPath: latest))
-        appendAGXUATLog("LOG: path=\(chosen) step=\(step) afc=/\(name)")
+        agxLogPath = probeLog
+        appendAGXUATLog("===== PROBE START step=\(step) =====")
+        appendPhaseLine("PROBE: tap step=\(step)")
 
         work.async { [weak self] in
             guard let self else { return }
@@ -79,7 +59,23 @@ final class GPURaceHarness: ObservableObject {
                 self.emit(line)
                 self.appendAGXUATLog(line)
             }).run(step: step)
+            self.appendPhaseLine("PROBE: returned step=\(step)")
             DispatchQueue.main.async { self.running = false }
+        }
+    }
+
+    /// Mirror a line into the exploit's phase log (same pre-created file).
+    private func appendPhaseLine(_ s: String) {
+        let path = "/var/mobile/Media/lara_phase.log"
+        let ts = ISO8601DateFormatter().string(from: Date())
+        let data = Data("[\(ts)] \(s)\n".utf8)
+        if let fh = FileHandle(forWritingAtPath: path) {
+            fh.seekToEndOfFile()
+            fh.write(data)
+            fh.synchronizeFile()
+            fh.closeFile()
+        } else {
+            try? data.write(to: URL(fileURLWithPath: path))
         }
     }
 

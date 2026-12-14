@@ -122,14 +122,15 @@ final class laramgr: ObservableObject {
 
         // A fresh phase log on Media, fsynced per line. The probe log starts
         // only when the probe starts, so this is the only way to tell whether
-        // a panic happened inside ds_run or after it.
-        let stamp = String(Int(Date().timeIntervalSince1970 * 1000))
-        let phase = "/var/mobile/Media/lara_phase_\(stamp).log"
-        _ = FileManager.default.createFile(atPath: phase, contents: Data())
+        // a panic happened inside ds_run or after it. The file is pre-created
+        // by the install step and only appended here: a brand-new directory
+        // entry can be lost on a panic, appended data cannot.
+        let phase = "/var/mobile/Media/lara_phase.log"
+        if !FileManager.default.fileExists(atPath: phase) {
+            _ = FileManager.default.createFile(atPath: phase, contents: Data())
+        }
         phaseLogPath = phase
-        appendPhase("RUN: exploit start pid=\(getpid())")
-        try? Data((phase + "\n").utf8).write(
-            to: URL(fileURLWithPath: "/var/mobile/Media/lara_phase_latest.txt"))
+        appendPhase("===== RUN: exploit start pid=\(getpid()) =====")
 
         ds_set_log_callback { messageCStr in
             guard let messageCStr else { return }

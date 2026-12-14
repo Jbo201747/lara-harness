@@ -1798,32 +1798,16 @@ final class AGXUATProbe {
         return names.first { s.contains($0) }
     }
 
-    /// Category 2, C2.1: print the object window and look for the concrete
-    /// class name. A qword is only followed after xpaci + range + alignment
-    /// checks; the name is searched in a bounded block, so an OSSymbol header
-    /// does not hide it.
+    /// Dump the anchored 0x28 hash node. No qword inside it is followed: an
+    /// arbitrary object qword can be an MMIO mapping, and a normal kread of
+    /// one is an LLC bus error (B67/B68 panic). Class identity comes from the
+    /// port we resolved, not from chasing strings.
     private func inspectKobject(_ kobj: UInt64, label: String) -> UInt64 {
         guard kobj != 0, ds_isvalid(kobj), plausibleHeapVA(kobj) else {
             emit("OBJ \(label): no kobject")
             return 0
         }
         safeWords(kobj, 0x60, label: "OBJ \(label)")
-        let names = ["AppleSmartIO", "AppleT8110DART", "AppleASCWrapV6",
-                     "AppleA7IOP", "AppleARMIODevice", "IOService"]
-        var off: UInt64 = 0
-        while off < 0x60 {
-            let v = ds_kreadptr(kobj &+ off)
-            if v != 0, ds_isvalid(v), plausibleKernelVA(v), (v & 7) == 0 {
-                if let hit = nameInBlock(v, names: names, max: 64) {
-                    emit(String(format: "CN %@: +0x%llx -> 0x%llx MATCH:%@",
-                                label, off, v, hit))
-                } else if let s = readCString(v, max: 48), !s.isEmpty {
-                    emit(String(format: "CN %@: +0x%llx -> 0x%llx \"%@\"",
-                                label, off, v, s))
-                }
-            }
-            off += 8
-        }
         return kobj
     }
 
@@ -1877,11 +1861,11 @@ final class AGXUATProbe {
                 }
             }
         }
+        // +0x100 is an MMIO register window on these classes (B55): print the
+        // value, never dereference it.
         let regs = ds_kreadptr(obj &+ 0x100)
-        if plausibleKernelVA(regs), (regs & 7) == 0 {
-            safeWords(regs, 0x20, label: "FOL \(label) regs")
-            probeFirmwareSignature(regs, label: "\(label) +0x100")
-        }
+        emit(String(format: "FOL %@ +0x100=0x%llx (not dereferenced)",
+                    label, regs))
         // B60: the +0x90 pointer is a firmware/segment candidate.
         let p90 = ds_kreadptr(obj &+ 0x90)
         if plausibleHeapVA(p90), (p90 & 7) == 0 {
@@ -1980,7 +1964,7 @@ final class AGXUATProbe {
     /// B57: test the firmware signature at a candidate segment AP.
     private func probeFirmwareSignature(_ base: UInt64, label: String) {
         guard base != 0, ds_isvalid(base), plausibleHeapVA(base),
-              (base & 7) == 0 else { return }
+              zoneVA(base) else { return }
         for off in [UInt64(0), 0x1b46d, 0x1f46d] {
             let a = base &+ off
             let aligned = a & ~UInt64(7)
@@ -2065,7 +2049,11 @@ final class AGXUATProbe {
     /// B59: test the firmware at an arbitrary address (used for the
     /// iopVA-relative signature offset).
     private func probeFirmwareAt(_ addr: UInt64, label: String) {
-        guard addr != 0, ds_isvalid(addr) else { return }
+        // Only RAM VAs: an MMIO VA here is an LLC bus error, not a data abort.
+        guard addr != 0, ds_isvalid(addr), zoneVA(addr) || kernelStatic(addr) else {
+            emit("FW \(label) = <not RAM, refused>")
+            return
+        }
         let aligned = addr & ~UInt64(7)
         var bytes: [UInt8] = []
         for k in 0..<5 {
@@ -2095,7 +2083,7 @@ final class AGXUATProbe {
         var i: UInt32 = 0
         while i < count, i < 8 {
             let seg = ds_kreadptr(elems &+ UInt64(i) &* 8)
-            if seg != 0, ds_isvalid(seg), (seg & 7) == 0 {
+            if seg != 0, ds_isvalid(seg), zoneVA(seg) || kernelStatic(seg) {
                 let ap18 = ds_kreadptr(seg &+ 0x18)
                 let ap20 = ds_kreadptr(seg &+ 0x20)
                 let iop = ds_kread64(seg &+ 0x28)
@@ -2103,7 +2091,11 @@ final class AGXUATProbe {
                 emit(String(format: "SEG %@ i%u seg=0x%llx +18=0x%llx +20=0x%llx iop=0x%llx size=0x%llx",
                             label, i, seg, ap18, ap20, iop, size))
                 for (ap, an) in [(ap18, "18"), (ap20, "20")] {
-                    guard ap != 0, ds_isvalid(ap), (ap & 7) == 0 else { continue }
+                    guard ap != 0, ds_isvalid(ap),
+                          zoneVA(ap) || kernelStatic(ap) else {
+                        emit("SEG \(label) i\(i)ap\(an): AP not RAM, refused")
+                        continue
+                    }
                     for sigVA in [UInt64(0x1b46d), 0x1f46d] {
                         let target = 0x1_0000_0000 &+ sigVA
                         if iop <= target, target < iop &+ size {
@@ -2123,7 +2115,11 @@ final class AGXUATProbe {
         let arr = ds_kreadptr(fw &+ 0xa0)
         emit(String(format: "FWA %@ fw=0x%llx +0xa0_raw=0x%llx arr=0x%llx",
                     label, fw, arrRaw, arr))
-        guard arr != 0, ds_isvalid(arr), (arr & 7) == 0 else { return }
+        guard arr != 0, ds_isvalid(arr),
+              zoneVA(arr) || kernelStatic(arr) else {
+            emit("FWA \(label): arr is not a RAM pointer, refused")
+            return
+        }
         safeWords(arr, 0x40, label: "FWA \(label) arr")
         for (co, eo) in [(UInt64(0x14), UInt64(0x28)),
                          (0x10, 0x28), (0x38, 0x30)] {
@@ -2338,72 +2334,27 @@ final class AGXUATProbe {
         }
 
         // MARK: - S2c: ASCREG / DART fields.
-        // Only read the driver fields on the real object when it is anchored
-        // and passes the same heap checks as the node; otherwise fall back to
-        // the B63 node reads. The object pointer comes from node+0x20 and is
-        // attacker-controlled data, so it must be validated before a raw
-        // ds_kread64 (which throws on an invalid address).
+        // Read only a validated object's known ivars. +0x100 is printed as a
+        // value and NEVER dereferenced: B55 proved it is the mapped register
+        // window, and a normal kread of that MMIO VA is an LLC bus error.
+        // No node fallback: a 0x28 hash node has no driver ivars, and reading
+        // node+0x100 only samples a slab neighbour.
         let ascPtr = ascObj ?? 0
-        let ascUsable = ascPtr != 0 && ds_isvalid(ascPtr) &&
-            plausibleHeapVA(ascPtr) && (ascPtr & 7) == 0
-        let ascTarget = ascUsable ? ascPtr : ascKobj
-        if ascTarget != 0 {
-            if !ascUsable {
-                emit("ASCREG: no valid object anchor; node fallback (B63 behaviour)")
-            } else {
-                emit(String(format: "ASCREG: using object 0x%llx", ascPtr))
-            }
-            let regs = safeKread(ascTarget &+ IPC.ascRegsOff) ?? 0
-            emit(String(format: "ASCREG: target=0x%llx +0x100=0x%llx plausible=%@",
-                        ascTarget, regs, plausibleKernelVA(regs) ? "yes" : "no"))
-            if plausibleKernelVA(regs), (regs & 7) == 0 {
-                safeWords(regs, 0x20, label: "ASCREG first")
-                for off in [UInt64(0x1b46d), 0x1f46d] {
-                    let a = regs &+ off
-                    let aligned = a & ~UInt64(7)
-                    var bytes: [UInt8] = []
-                    var ok = true
-                    for k in 0..<5 {
-                        guard let q = safeKread(aligned &+ UInt64(k * 8)) else {
-                            ok = false
-                            break
-                        }
-                        for b in 0..<8 {
-                            bytes.append(UInt8((q >> (8 * b)) & 0xff))
-                        }
-                    }
-                    guard ok else {
-                        emit("SIG +0x\(String(off, radix: 16)) = <unreadable>")
-                        continue
-                    }
-                    let start = Int(a - aligned)
-                    let sig = Array(bytes[start..<min(start + 32, bytes.count)])
-                    let printable = sig.allSatisfy { $0 == 0 || (32...126).contains($0) }
-                    if printable, let s = String(bytes: sig, encoding: .utf8) {
-                        emit("SIG +0x\(String(off, radix: 16)) = \"\(s)\"")
-                    } else {
-                        emit("SIG +0x\(String(off, radix: 16)) = " +
-                             sig.map { String(format: "%02x", $0) }.joined())
-                    }
-                }
-            }
+        if ascPtr != 0, ds_isvalid(ascPtr), plausibleHeapVA(ascPtr) {
+            let regs = ds_kreadptr(ascPtr &+ IPC.ascRegsOff)
+            emit(String(format: "ASCREG: obj=0x%llx +0x100=0x%llx (register window, not dereferenced)",
+                        ascPtr, regs))
+        } else {
+            emit("ASCREG: no validated ASC object; skipped (no node fallback)")
         }
 
         let dartPtr = dartObj ?? 0
-        let dartUsable = dartPtr != 0 && ds_isvalid(dartPtr) &&
-            plausibleHeapVA(dartPtr) && (dartPtr & 7) == 0
-        let dartTarget = dartUsable ? dartPtr : dartKobj
-        if dartTarget != 0 {
-            if dartUsable {
-                emit(String(format: "DART: using object 0x%llx", dartPtr))
-            } else {
-                emit("DART: no valid object anchor; node fallback (B63 behaviour)")
-            }
-            let ninst = safeKread32(dartTarget &+ IPC.dartNinstOff) ?? 0
-            let arrRaw = ds_kread64(dartTarget &+ IPC.dartArrOff)
-            let arr = ds_kreadptr(dartTarget &+ IPC.dartArrOff)
-            emit(String(format: "DART: ninst=0x%x arr_raw=0x%llx arr=0x%llx",
-                        ninst, arrRaw, arr))
+        if dartPtr != 0, ds_isvalid(dartPtr), plausibleHeapVA(dartPtr) {
+            let ninst = safeKread32(dartPtr &+ IPC.dartNinstOff) ?? 0
+            let arrRaw = ds_kread64(dartPtr &+ IPC.dartArrOff)
+            let arr = ds_kreadptr(dartPtr &+ IPC.dartArrOff)
+            emit(String(format: "DART: obj=0x%llx ninst=0x%x arr_raw=0x%llx arr=0x%llx",
+                        dartPtr, ninst, arrRaw, arr))
             if ninst > 0, ninst <= 32, plausibleHeapVA(arr) {
                 var i = 0
                 while i < Int(ninst), i < 8 {
@@ -2415,6 +2366,8 @@ final class AGXUATProbe {
                     i += 1
                 }
             }
+        } else {
+            emit("DART: no validated DART object; skipped (no node fallback)")
         }
 
         if limit <= 4 {

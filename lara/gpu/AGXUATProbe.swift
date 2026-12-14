@@ -2092,7 +2092,8 @@ final class AGXUATProbe {
                 let size = ds_kread64(seg &+ 0x30)
                 emit(String(format: "SEG %@ i%u seg_raw=0x%llx seg=0x%llx +18=0x%llx +20=0x%llx iop=0x%llx size=0x%llx",
                             label, i, segRaw, seg, ap18, ap20, iop, size))
-                let iopSane = iop >= 0x1_0000_0000 && iop < 0x1_2000_0000
+                let iopSane = (iop < 0x2000_0000) ||
+                    (iop >= 0x1_0000_0000 && iop < 0x1_2000_0000)
                 let sizeSane = size > 0 && size <= 0x200_0000
                 if !iopSane || !sizeSane {
                     emit("SEG \(label) i\(i): implausible iop/size, skipped")
@@ -2105,12 +2106,18 @@ final class AGXUATProbe {
                         emit("SEG \(label) i\(i)ap\(an): AP not RAM, refused")
                         continue
                     }
-                    for sigVA in [UInt64(0x1b46d), 0x1f46d] {
-                        let target = 0x1_0000_0000 &+ sigVA
-                        if iop <= target, target < iop &+ size {
-                            probeFirmwareAt(ap &+ (target &- iop),
-                                            label: "\(label) i\(i)ap\(an)s\(String(sigVA, radix: 16))")
-                        }
+                    // Firmware IOP space is 0x100000000 + image offset; the
+                    // segment stores the image-offset base (0, 0x1c000).
+                    let sigVA: UInt64 = 0x1b46d
+                    let iopVA = iop >= 0x1_0000_0000 ? iop : 0x1_0000_0000 &+ iop
+                    let target = 0x1_0000_0000 &+ sigVA
+                    if iopVA <= target, target < iopVA &+ size {
+                        probeFirmwareAt(ap &+ (target &- iopVA),
+                                        label: "\(label) i\(i)ap\(an)iop")
+                    }
+                    if sigVA >= iop, sigVA < iop &+ size {
+                        probeFirmwareAt(ap &+ (sigVA &- iop),
+                                        label: "\(label) i\(i)ap\(an)rel")
                     }
                     // Also test the raw descriptor base (segments-only load).
                     probeFirmwareAt(ap &+ 0x1b46d,

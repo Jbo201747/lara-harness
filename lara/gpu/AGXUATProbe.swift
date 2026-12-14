@@ -1821,7 +1821,15 @@ final class AGXUATProbe {
         }
         let ep = ds_kreadptr(obj &+ 0x98)
         if plausibleHeapVA(ep) {
-            safeWords(ep, 0x40, label: "FOL \(label) ep")
+            safeWords(ep, 0x60, label: "FOL \(label) ep")
+            for o in [UInt64(0x18), 0x30] {
+                let q = ds_kreadptr(ep &+ o)
+                if plausibleHeapVA(q), (q & 7) == 0 {
+                    safeWords(q, 0x40,
+                              label: "FOL \(label) ep+0x\(String(o, radix: 16))")
+                    probeFirmwareSignature(q, label: "\(label) ep+0x\(String(o, radix: 16))")
+                }
+            }
             let seg = ds_kreadptr(ep &+ 0x10)
             if plausibleHeapVA(seg) {
                 safeWords(seg, 0x40, label: "FOL \(label) seg")
@@ -1850,6 +1858,12 @@ final class AGXUATProbe {
         if plausibleKernelVA(regs), (regs & 7) == 0 {
             safeWords(regs, 0x20, label: "FOL \(label) regs")
             probeFirmwareSignature(regs, label: "\(label) +0x100")
+        }
+        // B60: the +0x90 pointer is a firmware/segment candidate.
+        let p90 = ds_kreadptr(obj &+ 0x90)
+        if plausibleHeapVA(p90), (p90 & 7) == 0 {
+            safeWords(p90, 0x40, label: "FOL \(label) +0x90")
+            probeFirmwareSignature(p90, label: "\(label) +0x90")
         }
         // DART layout, only if the fields look like a count/array pair.
         let ninst = safeKread32(obj &+ IPC.dartNinstOff) ?? 0

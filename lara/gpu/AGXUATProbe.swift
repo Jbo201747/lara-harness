@@ -2105,19 +2105,22 @@ final class AGXUATProbe {
                 // test the signature there. This is the AP-side view.
                 let aux = ds_kreadptr(seg &+ 0x38)
                 if aux != 0, ds_isvalid(aux), zoneVA(aux) || kernelStatic(aux) {
-                    safeWords(aux, 0x48, label: "SEGAUX \(label) i\(i)")
+                    safeWords(aux, 0xe8, label: "SEGAUX \(label) i\(i)")
                     let fa = ds_kreadptr(aux &+ 0x30)
                     let fl = ds_kread64(aux &+ 0x38)
-                    emit(String(format: "SEGAUX %@ i%u aux=0x%llx +0x30=0x%llx +0x38=0x%llx",
-                                label, i, aux, fa, fl))
-                    if fa != 0, ds_isvalid(fa), zoneVA(fa) || kernelStatic(fa) {
-                        probeFirmwareAt(fa &+ 0x1b46d,
-                                        label: "\(label) i\(i)aux")
-                        if 0x1b46d >= iop, 0x1b46d < iop &+ size {
-                            probeFirmwareAt(fa &+ (0x1b46d &- iop),
-                                            label: "\(label) i\(i)auxrel")
+                    let fa28 = ds_kreadptr(aux &+ 0x28)
+                    emit(String(format: "SEGAUX %@ i%u aux=0x%llx +0x28=0x%llx +0x30=0x%llx +0x38=0x%llx",
+                                label, i, aux, fa28, fa, fl))
+                    // Try both candidate field pairs for (fAddress, fLength).
+                    for (base, tag) in [(fa, "30/38"), (fa28, "28/30")] {
+                        if base != 0, ds_isvalid(base), zoneVA(base) || kernelStatic(base) {
+                            probeFirmwareAt(base &+ 0x1b46d,
+                                            label: "\(label) i\(i)aux\(tag)")
+                            probeFirmwareAt(base &+ 0x1c000,
+                                            label: "\(label) i\(i)aux\(tag)c000")
                         }
                     }
+                    _ = fl
                 } else {
                     emit(String(format: "SEGAUX %@ i%u aux=0x%llx not RAM, refused",
                                 label, i, aux))
@@ -2508,7 +2511,11 @@ final class AGXUATProbe {
                                     off, raw, ptr))
                         if off == 0x98, ptr != 0, ds_isvalid(ptr),
                            zoneVA(ptr) || kernelStatic(ptr) {
-                            safeWords(ptr, 0x48, label: "FWDESC")
+                            safeWords(ptr, 0xe8, label: "FWDESC")
+                        }
+                        if off == 0xa8, ptr != 0, ds_isvalid(ptr),
+                           zoneVA(ptr) || kernelStatic(ptr) {
+                            safeWords(ptr, 0x60, label: "FWBASE")
                         }
                     }
                     firmwareArray(fw, label: "RTBuddySIO")

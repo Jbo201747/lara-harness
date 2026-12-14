@@ -207,6 +207,12 @@ final class AGXUATProbe {
         let slide = laramgr.shared.kernslide != 0 ? laramgr.shared.kernslide : ds_get_kernel_slide()
         emit(String(format: "kernbase=0x%llx slide=0x%llx", kernbase, slide))
 
+        if step == 8 {
+            focusedDARTWalk()
+            emit("FOCUS: done")
+            return
+        }
+
         if step == 7 {
             focusedDART()
             emit("FOCUS: done")
@@ -655,8 +661,6 @@ final class AGXUATProbe {
                 if pages != 0, pages < 0x100000, start != 0, ds_isvalid(virt) {
                     let r = PhysRange(start: start, virt: virt, pages: UInt64(pages))
                     out.append(r)
-                    emit(String(format: "PHYS range start=0x%llx virt=0x%llx pages=0x%llx span=0x%llx",
-                                r.start, r.virt, r.pages, r.pages << 14))
                 }
                 off += 0x18
             }
@@ -2308,6 +2312,107 @@ final class AGXUATProbe {
     /// instance array, then a single no-op PTE write (same value) with
     /// read-back. If the tables are EL1-writable the DART route is alive;
     /// if it faults or reverts, SPTM owns them. Pre-write lines are fsynced.
+    private var dartWalkBudget = 0
+    private var dartWalkLeaves = 0
+    private var dartWalkInternal = 0
+
+    /// Focused DART map walk: per-SID root -> L1 -> L2 -> L3 leaves, using the
+    /// allocator's own index shifts (33,22,11,0) and the kernel aperture table
+    /// for table PA -> VA. Prints a bounded tree and leaf PAs. Read-only.
+    private func focusedDARTWalk() {
+        emit("DARTW: start")
+        guard laramgr.shared.dsready else { emit("DARTW: KRW not ready"); return }
+        parkKRW()
+        guard loadIOKit() else { emit("DARTW: no IOKit"); return }
+        let slide = ds_get_kernel_slide()
+        let task = ds_get_our_task()
+        guard ds_isvalid(task), plausibleHeapVA(task) else {
+            emit("DARTW: bad task")
+            return
+        }
+        let space = ds_kreadptr(task &+ IPC.taskItkSpace)
+        guard space != 0, ds_isvalid(space), plausibleHeapVA(space),
+              let table = ipcTable(space: space) else {
+            emit("DARTW: no ipc space/table")
+            return
+        }
+        var held: [UInt32] = []
+        defer {
+            for h in held { _ = ioObjectRelease?(h) }
+            parkKRW()
+        }
+        let d = resolveMatched("AppleT8110DART", pathNeedle: "dart-sio",
+                               table: table, label: "DART", held: &held)
+        guard let obj = validateNode(d.node, port: d.port, label: "DART") else {
+            emit("DARTW: node rejected")
+            return
+        }
+        let vp = ds_kreadptr(obj)
+        let expected = 0xffff_fff0_07d6_2c18 &+ slide
+        guard vp == expected else {
+            emit("DARTW: identity mismatch")
+            return
+        }
+        let alloc = ds_kreadptr(obj &+ 0xc50)
+        guard alloc != 0, ds_isvalid(alloc),
+              zoneVA(alloc) || kernelStatic(alloc) else {
+            emit("DARTW: no allocator")
+            return
+        }
+        let ranges = uatRanges()
+        dartWalkBudget = 6000
+        dartWalkLeaves = 0
+        dartWalkInternal = 0
+        var sid = 0
+        while sid < 3 {
+            let st = ds_kreadptr(alloc &+ 0x1e0 &+ UInt64(sid) &* 8)
+            if st != 0, ds_isvalid(st), zoneVA(st) || kernelStatic(st) {
+                emit(String(format: "DARTW: sid%d state=0x%llx", sid, st))
+                walkDartTable(st, level: 0, sid: sid, path: 0, ranges: ranges)
+            } else {
+                emit(String(format: "DARTW: sid%d no state", sid))
+            }
+            sid += 1
+        }
+        emit("DARTW: done budget=\(dartWalkBudget) leaves=\(dartWalkLeaves)")
+    }
+
+    private func walkDartTable(_ table: UInt64, level: Int, sid: Int,
+                               path: UInt64, ranges: [PhysRange]) {
+        let n = level == 0 ? 64 : (level == 1 ? 512 : 2048)
+        let shift = [UInt64(33), 22, 11, 0][level]
+        var idx = 0
+        while idx < n {
+            if dartWalkBudget <= 0 { return }
+            dartWalkBudget -= 1
+            let ea = table &+ UInt64(idx) &* 8
+            guard let e = safeKread(ea) else { return }
+            if e == 0 || (e & 1) == 0 { idx += 1; continue }
+            let pa = (e & 0x3F_FFFF_FC00) << 4
+            let np = path | (UInt64(idx) << shift)
+            if level >= 3 {
+                if dartWalkLeaves < 16 {
+                    let where_ = pa >= 0x100_0258_4000 ? "AP-managed" : "low-RAM"
+                    emit(String(format: "DARTW: sid%d LEAF iova=0x%llx entry=0x%llx pa=0x%llx %@",
+                                sid, np, e, pa, where_))
+                    dartWalkLeaves += 1
+                }
+            } else if let va = pa2va(pa, ranges) {
+                if dartWalkInternal < 40 {
+                    emit(String(format: "DARTW: sid%d L%d idx=%d entry=0x%llx pa=0x%llx va=0x%llx",
+                                sid, level, idx, e, pa, va))
+                    dartWalkInternal += 1
+                }
+                walkDartTable(va, level: level + 1, sid: sid, path: np, ranges: ranges)
+            } else if dartWalkInternal < 40 {
+                emit(String(format: "DARTW: sid%d L%d idx=%d pa=0x%llx no-va",
+                            sid, level, idx, pa))
+                dartWalkInternal += 1
+            }
+            idx += 1
+        }
+    }
+
     private func focusedDART() {
         emit("DARTF: start")
         guard laramgr.shared.dsready else { emit("DARTF: KRW not ready"); return }

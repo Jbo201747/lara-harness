@@ -31,6 +31,11 @@ struct GPURaceView: View {
                 }
                 .disabled(harness.running)
 
+                Button(harness.running ? "Running…" : "DART map walk (focused)") {
+                    harness.runAGXUATProbe(step: 8)
+                }
+                .disabled(harness.running)
+
                 DisclosureGroup("Deprecated UAF tests") {
                     Button(harness.running ? "Running…" : "UAF B0: shared target") {
                         harness.runUAFShared()

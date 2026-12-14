@@ -1912,6 +1912,7 @@ final class AGXUATProbe {
 
         var smartPort: UInt64 = 0
         var dartPort: UInt64 = 0
+        var ascPort: UInt64 = 0
         var smartKobj: UInt64 = 0
         var dartKobj: UInt64 = 0
         var ascKobj: UInt64 = 0
@@ -1975,6 +1976,7 @@ final class AGXUATProbe {
             if entry != 0 {
                 if let p = ipcPortLookup(entry, table: table.base,
                                          size: table.size, label: "ASC") {
+                    ascPort = p
                     ascKobj = ipcPortInspect(p, label: "ASC",
                                              expectedVTable: 0xffff_fff0_07b3_2aa0 &+ slide)
                 }

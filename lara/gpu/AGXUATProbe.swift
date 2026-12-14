@@ -2019,6 +2019,57 @@ final class AGXUATProbe {
         }
     }
 
+    /// B61: RTBuddyFirmware+0xa0 is an OSArray of RTBuddySegment.
+    /// Segment+0x28 = IOP VA base, +0x30 = size; +0x18/+0x20 are the
+    /// descriptor pointers (AP VA candidates).
+    private func probeSegmentArray(_ elems: UInt64, count: UInt32,
+                                   label: String) {
+        var i: UInt32 = 0
+        while i < count, i < 8 {
+            let seg = ds_kreadptr(elems &+ UInt64(i) &* 8)
+            if seg != 0, plausibleHeapVA(seg) {
+                let ap18 = ds_kreadptr(seg &+ 0x18)
+                let ap20 = ds_kreadptr(seg &+ 0x20)
+                let iop = ds_kread64(seg &+ 0x28)
+                let size = ds_kread64(seg &+ 0x30)
+                emit(String(format: "SEG %@ i%u seg=0x%llx +18=0x%llx +20=0x%llx iop=0x%llx size=0x%llx",
+                            label, i, seg, ap18, ap20, iop, size))
+                for (ap, an) in [(ap18, "18"), (ap20, "20")] {
+                    guard plausibleHeapVA(ap) else { continue }
+                    for sigVA in [UInt64(0x1b46d), 0x1f46d] {
+                        let target = 0x1_0000_0000 &+ sigVA
+                        if iop <= target, target < iop &+ size {
+                            probeFirmwareAt(ap &+ (target &- iop),
+                                            label: "\(label) i\(i)ap\(an)s\(String(sigVA, radix: 16))")
+                        }
+                    }
+                }
+            }
+            i += 1
+        }
+    }
+
+    private func firmwareArray(_ fw: UInt64, label: String) {
+        guard fw != 0, ds_isvalid(fw), plausibleHeapVA(fw) else { return }
+        let arrRaw = ds_kread64(fw &+ 0xa0)
+        let arr = ds_kreadptr(fw &+ 0xa0)
+        emit(String(format: "FWA %@ fw=0x%llx +0xa0_raw=0x%llx arr=0x%llx",
+                    label, fw, arrRaw, arr))
+        guard plausibleHeapVA(arr) else { return }
+        safeWords(arr, 0x40, label: "FWA \(label) arr")
+        for (co, eo) in [(UInt64(0x14), UInt64(0x28)),
+                         (0x10, 0x28), (0x38, 0x30)] {
+            let c = safeKread32(arr &+ co) ?? 0
+            let e = ds_kreadptr(arr &+ eo)
+            emit(String(format: "FWA %@ count@0x%llx=%u elems@0x%llx=0x%llx",
+                        label, co, c, eo, e))
+            if c > 0, c <= 64, plausibleHeapVA(e) {
+                probeSegmentArray(e, count: c, label: label)
+                return
+            }
+        }
+    }
+
     private func ipcPortDiagnose() {
         emit("IPC DIAG: read-only, no autda")
         guard loadIOKit() else { emit("IPC DIAG: no IOKit"); return }
@@ -2254,6 +2305,13 @@ final class AGXUATProbe {
                         portField == p ? "yes" : "no"))
             if obj != 0, plausibleHeapVA(obj) {
                 followObject(obj, label: "\(label) OBJ")
+                let fw = ds_kreadptr(obj &+ 0x90)
+                firmwareArray(fw, label: "\(label)+0x90")
+                let ep2 = ds_kreadptr(obj &+ 0x98)
+                if ep2 != 0, plausibleHeapVA(ep2) {
+                    let fw3 = ds_kreadptr(ep2 &+ 0x18)
+                    firmwareArray(fw3, label: "\(label) ep+0x18")
+                }
             }
         }
         for (k, label) in [(buddy, "RTBuddySIO"), (a7nub, "A7IOPNub"),

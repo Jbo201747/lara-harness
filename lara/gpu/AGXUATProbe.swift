@@ -106,7 +106,10 @@ final class AGXUATProbe {
         /// zalloc/SMR tag bit used by is_table (bit 38 on this build).
         static let taggedTableBit: UInt64  = 0x0000_0040_0000_0000
         static let maxEntryIndex: UInt64   = 0x2_0000
-        static let ieBitsGenMask: UInt32   = 0xff00_0000
+        /// 6 bits of generation + 2 bits of rollover, compared as
+        /// `IE_BITS_GEN(bits) = (bits & 0xfc000000) | 0x03000000`.
+        static let ieBitsGenMask: UInt32   = 0xfc00_0000
+        static let ieBitsRollMask: UInt32  = 0x0300_0000
         static let ieBitsTypeMask: UInt32  = 0x001f_0000
     }
 
@@ -1637,7 +1640,9 @@ final class AGXUATProbe {
         let bits = ds_kread32(entry &+ IPC.entryIeBits)
         let next = ds_kread32(entry &+ IPC.entryIeNext)
         let port = ds_kreadptr(entry &+ IPC.entryIeObject)
-        let bitsGen = UInt64(bits & IPC.ieBitsGenMask)
+        // XNU: IE_BITS_GEN(bits) = (bits & 0xfc000000) | 0x03000000, i.e. the
+        // 2 rollover bits are forced to 1 before comparing with MACH_PORT_GEN.
+        let bitsGen = UInt64(bits & IPC.ieBitsGenMask) | UInt64(IPC.ieBitsRollMask)
         let bitsType = (bits & IPC.ieBitsTypeMask) >> 16
         emit(String(format: "ENT %@: name=0x%x idx=%llu gen=0x%llx entry=0x%llx ie_object_raw=0x%llx ie_bits=0x%x ie_gen=0x%llx ie_type=%u ie_next=0x%x port=0x%llx",
                     label, name, idx, gen, entry, objRaw, bits, bitsGen,

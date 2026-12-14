@@ -60,6 +60,9 @@ final class laramgr: ObservableObject {
     @Published var dsprogress: Double = 0.0
     @Published var kernbase: UInt64 = 0
     @Published var kernslide: UInt64 = 0
+
+    // Per-run exploit phase log on Media (fresh file, fsynced per line).
+    private var phaseLogPath = ""
     
     @Published var kaccessready: Bool = false
     @Published var kaccesserror: String?
@@ -116,10 +119,22 @@ final class laramgr: ObservableObject {
         dsattempted = true
         dsprogress = 0.0
         log = ""
-        
+
+        // A fresh phase log on Media, fsynced per line. The probe log starts
+        // only when the probe starts, so this is the only way to tell whether
+        // a panic happened inside ds_run or after it.
+        let stamp = String(Int(Date().timeIntervalSince1970 * 1000))
+        let phase = "/var/mobile/Media/lara_phase_\(stamp).log"
+        _ = FileManager.default.createFile(atPath: phase, contents: Data())
+        phaseLogPath = phase
+        appendPhase("RUN: exploit start pid=\(getpid())")
+        try? Data((phase + "\n").utf8).write(
+            to: URL(fileURLWithPath: "/var/mobile/Media/lara_phase_latest.txt"))
+
         ds_set_log_callback { messageCStr in
             guard let messageCStr else { return }
             let message = String(cString: messageCStr)
+            laramgr.shared.appendPhase("DS: \(message)")
             DispatchQueue.main.async {
                 laramgr.shared.logmsg("(ds) \(message)")
             }
@@ -132,6 +147,7 @@ final class laramgr: ObservableObject {
         
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = ds_run()
+            laramgr.shared.appendPhase("RUN: ds_run returned \(result) ready=\(ds_is_ready())")
             
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -142,6 +158,8 @@ final class laramgr: ObservableObject {
                     self.dsfailed = false
                     self.kernbase = ds_get_kernel_base()
                     self.kernslide = ds_get_kernel_slide()
+                    self.appendPhase(String(format: "RUN: exploit success base=0x%llx slide=0x%llx",
+                                            self.kernbase, self.kernslide))
                     self.logmsg("\n(ds) exploit success!")
                     self.logmsg(String(format: "(ds) kernel_base:  0x%llx", self.kernbase))
                     self.logmsg(String(format: "(ds) kernel_slide: 0x%llx\n", self.kernslide))
@@ -151,6 +169,7 @@ final class laramgr: ObservableObject {
                     globallogger.divider()
                 } else {
                     self.dsfailed = true
+                    self.appendPhase("RUN: exploit failed")
                     self.logmsg("\nexploit failed.\n")
                     globallogger.log("exploit failed.")
                     globallogger.divider()
@@ -158,6 +177,22 @@ final class laramgr: ObservableObject {
                 self.dsprogress = 1.0
                 completion?(success)
             }
+        }
+    }
+
+    /// Append one line to the per-run Media phase log and fsync it, so the
+    /// line survives a panic. Safe to call from the exploit's log callback.
+    func appendPhase(_ s: String) {
+        guard !phaseLogPath.isEmpty else { return }
+        let ts = ISO8601DateFormatter().string(from: Date())
+        let data = Data("[\(ts)] \(s)\n".utf8)
+        if let fh = FileHandle(forWritingAtPath: phaseLogPath) {
+            fh.seekToEndOfFile()
+            fh.write(data)
+            fh.synchronizeFile()
+            fh.closeFile()
+        } else {
+            try? data.write(to: URL(fileURLWithPath: phaseLogPath))
         }
     }
     

@@ -2423,38 +2423,20 @@ final class AGXUATProbe {
             return
         }
 
-        // MARK: - S3: object follows + the RTBuddy firmware anchor.
-        // Only validated objects are followed. The single large-offset read is
-        // RTBuddy+0x21e0 on the RTBuddy(SIO) IOService proven above by node
-        // vptr + port identity. No parent entries, no +0x21e0 on any other
-        // object (that was the B64/B65 panic class).
-        for (obj, label) in [(smartObj ?? 0, "SmartIO"),
-                             (buddyObj ?? 0, "RTBuddySIO"),
-                             (a7nubObj ?? 0, "A7IOPNub"),
-                             (sioepObj ?? 0, "SIOEndpoint1")] {
-            if obj != 0 { followObject(obj, label: label + " OBJ") }
-        }
+        // MARK: - S3: known-field reads + the RTBuddy firmware anchor.
+        // No arbitrary pointer chasing and no +0x100 reads: B55 proved +0x100
+        // is a register window on these objects, and a normal kread of an MMIO
+        // VA is an LLC bus error (the B64/B65/B67 panic class).
+        emit(String(format: "C2D: objects smart=0x%llx buddy=0x%llx a7=0x%llx ep=0x%llx",
+                    smartObj ?? 0, buddyObj ?? 0, a7nubObj ?? 0, sioepObj ?? 0))
 
         let smartPtr = smartObj ?? 0
         if smartPtr != 0 {
-            for off in [UInt64(0x90), 0x98, 0xa0, 0xa8, 0x838, 0x850] {
+            for off in [UInt64(0x90), 0x98, 0xa0, 0xa8] {
                 let raw = ds_kread64(smartPtr &+ off)
                 let ptr = ds_kreadptr(smartPtr &+ off)
                 emit(String(format: "SIO OBJ+0x%llx raw=0x%llx ptr=0x%llx",
                             off, raw, ptr))
-            }
-            let ep = ds_kreadptr(smartPtr &+ 0x98)
-            if plausibleHeapVA(ep) {
-                safeWords(ep, 0x60, label: "SIO OBJ ep")
-                for o in [UInt64(0x18), 0x30] {
-                    let q = ds_kreadptr(ep &+ o)
-                    if plausibleHeapVA(q), (q & 7) == 0 {
-                        safeWords(q, 0x40,
-                                  label: "SIO OBJ ep+0x\(String(o, radix: 16))")
-                        probeFirmwareSignature(q,
-                            label: "SIO OBJ ep+0x\(String(o, radix: 16))")
-                    }
-                }
             }
         }
 
@@ -2464,17 +2446,35 @@ final class AGXUATProbe {
             let fw = ds_kreadptr(bObj &+ 0x21e0)
             emit(String(format: "FWANCHOR: RTBuddySIO obj=0x%llx +0x21e0=0x%llx",
                         bObj, fw))
-            if fw != 0, ds_isvalid(fw), plausibleHeapVA(fw), (fw & 7) == 0 {
+            if fw != 0, zoneVA(fw) {
                 let fwVp = ds_kreadptr(fw)
-                let ep = ds_kreadptr(fw &+ 0xa0)
+                let arr = ds_kreadptr(fw &+ 0xa0)
                 emit(String(format: "FWANCHOR: fw vp=0x%llx +0xa0=0x%llx",
-                            fwVp, ep))
-                firmwareArray(fw, label: "RTBuddySIO")
+                            fwVp, arr))
+                if kernelStatic(fwVp) {
+                    firmwareArray(fw, label: "RTBuddySIO")
+                } else {
+                    emit("FWANCHOR: fw vptr is not a static kernel pointer -> refuse")
+                }
+            } else {
+                emit("FWANCHOR: +0x21e0 is not a plausible zone pointer")
             }
         }
 
         parkKRW()
         emit("IPC DIAG: done")
+    }
+
+    /// Firmware/OSObject allocations live in the zalloc/GEN ranges, never in
+    /// kernel text/data. Used to reject garbage in an ivar before following it.
+    private func zoneVA(_ v: UInt64) -> Bool {
+        v >= 0xffff_ffd8_0000_0000 && v < 0xffff_fff0_0000_0000 && (v & 0x7) == 0
+    }
+
+    /// An OSObject vptr is a PAC-stripped pointer into kernel __DATA_CONST/
+    /// __TEXT (slid), i.e. 0xfffffff0_xxxx_xxxx .. 0xfffffff3_xxxx_xxxx here.
+    private func kernelStatic(_ v: UInt64) -> Bool {
+        v >= 0xffff_fff0_0000_0000 && v < 0xffff_fff4_0000_0000
     }
 
     private func smartIOPortKobjectFind() {

@@ -1825,6 +1825,15 @@ final class AGXUATProbe {
             let seg = ds_kreadptr(ep &+ 0x10)
             if plausibleHeapVA(seg) {
                 safeWords(seg, 0x40, label: "FOL \(label) seg")
+                let f0 = ds_kread64(seg)
+                let f1 = ds_kread64(seg &+ 8)
+                let f2 = ds_kread64(seg &+ 16)
+                let f3 = ds_kread64(seg &+ 24)
+                if f2 == 1, f3 == 0, plausibleHeapVA(f0) {
+                    emit(String(format: "SEGFMT %@ ap=0x%llx iop=0x%llx",
+                                label, f0, f1))
+                    probeFirmwareSignature(f0, label: label)
+                }
             }
         }
         let regs = ds_kreadptr(obj &+ 0x100)
@@ -1910,6 +1919,39 @@ final class AGXUATProbe {
                     followObject(p, label: "\(label) N\(i)+0x\(String(off, radix: 16))")
                 }
             }
+        }
+    }
+
+    /// B58: the kobject is a chain of 0x28-byte nodes of one class. Follow
+    /// +0x10/+0x20 until the vptr changes; that first different node is the
+    /// candidate real IOService. Never read past a node's own 0x28 bytes.
+    private func chainWalk(_ base: UInt64, sharedVp: UInt64, label: String,
+                           depth: Int) {
+        guard base != 0, ds_isvalid(base), plausibleHeapVA(base) else { return }
+        var node = base
+        var d = 0
+        while d < depth {
+            guard ds_isvalid(node), plausibleHeapVA(node) else { return }
+            let vpRaw = ds_kread64(node)
+            let vp = ds_kreadptr(node)
+            emit(String(format: "CH %@ d%d node=0x%llx vp_raw=0x%llx vp=0x%llx",
+                        label, d, node, vpRaw, vp))
+            safeWords(node, 0x28, label: "CH \(label) d\(d)")
+            if vp != sharedVp {
+                emit(String(format: "CH %@ REAL candidate d%d=0x%llx", label, d, node))
+                followObject(node, label: "\(label) R\(d)")
+                return
+            }
+            let p10 = ds_kreadptr(node &+ 0x10)
+            let p20 = ds_kreadptr(node &+ 0x20)
+            if p10 != 0, plausibleHeapVA(p10) {
+                node = p10
+            } else if p20 != 0, plausibleHeapVA(p20) {
+                node = p20
+            } else {
+                return
+            }
+            d += 1
         }
     }
 
@@ -2135,35 +2177,15 @@ final class AGXUATProbe {
                                    table: table, label: "SIOEndpoint1")
         if sioep != 0 { followObject(sioep, label: "SIOEndpoint1") }
 
-        // === B57: record-node walk + firmware signature ===
-        emit("C2C: record nodes and firmware")
+        // === B57/B58: chain walk + firmware signature ===
+        emit("C2C: record chain and firmware")
+        let sharedVp = ds_kreadptr(smartKobj != 0 ? smartKobj :
+                                   (dartKobj != 0 ? dartKobj : ascKobj))
+        emit(String(format: "CH sharedVp=0x%llx", sharedVp))
         for (k, label) in [(smartKobj, "SmartIO"), (dartKobj, "DART"),
                            (ascKobj, "ASC")] {
             if k == 0 { continue }
-            walkNodes(k, label: label)
-        }
-
-        if smartKobj != 0 {
-            let real = ds_kreadptr(smartKobj &+ 0x10)
-            emit(String(format: "REAL SmartIO=0x%llx", real))
-            if plausibleHeapVA(real) {
-                let ep = ds_kreadptr(real &+ 0x98)
-                emit(String(format: "REAL SmartIO ep=0x%llx", ep))
-                if plausibleHeapVA(ep) {
-                    let seg = ds_kreadptr(ep &+ 0x10)
-                    emit(String(format: "REAL SmartIO seg=0x%llx", seg))
-                    if plausibleHeapVA(seg) {
-                        for i in 0..<4 {
-                            let e = seg &+ UInt64(i) &* 0x20
-                            let ap = ds_kread64(e)
-                            let iop = ds_kread64(e &+ 8)
-                            emit(String(format: "SEG%d ap=0x%llx iop=0x%llx",
-                                        i, ap, iop))
-                            probeFirmwareSignature(ap, label: "SEG\(i)")
-                        }
-                    }
-                }
-            }
+            chainWalk(k, sharedVp: sharedVp, label: label, depth: 4)
         }
 
         if sioSvc != 0 {

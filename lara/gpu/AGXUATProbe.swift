@@ -2422,14 +2422,19 @@ final class AGXUATProbe {
                 if isAP, dartWalkLeavesAP < 64 {
                     var line = String(format: "DARTW: sid%d LEAF-AP iova=0x%llx entry=0x%llx pa=0x%llx",
                                       sid, np, e, pa)
-                    if dartDumpAP, dartGPhys != 0, pa < dartGPhys &+ dartGSize {
-                        let va = dartGVirt &+ (pa &- dartGPhys)
-                        line += String(format: " va=0x%llx", va)
-                        if pa != dartLastRunPa &+ 0x4000, dartRunDumps < 12 {
-                            safeWords(va, 0x40, label: "DARTB sid\(sid) pa=0x\(String(pa, radix: 16))")
-                            dartRunDumps += 1
+                    if dartDumpAP {
+                        // Only read through a range the aperture table actually
+                        // maps. Managed DRAM is NOT fully linear: holes fault.
+                        if let va = pa2va(pa, ranges) {
+                            line += String(format: " va=0x%llx", va)
+                            if pa != dartLastRunPa &+ 0x4000, dartRunDumps < 12 {
+                                safeWords(va, 0x40, label: "DARTB sid\(sid) pa=0x\(String(pa, radix: 16))")
+                                dartRunDumps += 1
+                            }
+                            dartLastRunPa = pa
+                        } else {
+                            line += " va=none"
                         }
-                        dartLastRunPa = pa
                     }
                     emit(line)
                     dartWalkLeavesAP += 1

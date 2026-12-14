@@ -2085,6 +2085,7 @@ final class AGXUATProbe {
             let segRaw = ds_kread64(elems &+ UInt64(i) &* 8)
             let seg = ds_kreadptr(elems &+ UInt64(i) &* 8)
             if seg != 0, ds_isvalid(seg), zoneVA(seg) || kernelStatic(seg) {
+                safeWords(seg, 0x48, label: "SEGRAW \(label) i\(i)")
                 let ap18 = ds_kreadptr(seg &+ 0x18)
                 let ap20 = ds_kreadptr(seg &+ 0x20)
                 let iop = ds_kread64(seg &+ 0x28)
@@ -2118,6 +2119,52 @@ final class AGXUATProbe {
             } else {
                 emit(String(format: "SEG %@ i%u seg_raw=0x%llx seg=0x%llx not RAM, refused",
                             label, i, segRaw, seg))
+            }
+            i += 1
+        }
+    }
+
+    /// RTBuddyFirmware+0x28 is the fallback map array (IOMemoryMap per
+    /// segment). Map: +0x28 fOffset, +0x30 fAddress (kernel VA), +0x38
+    /// fLength. Walk it only within RAM and probe the signature at
+    /// fAddress + (0x1b46d - fOffset).
+    private func firmwareMaps(_ fw: UInt64, label: String) {
+        let arrRaw = ds_kread64(fw &+ 0x28)
+        let arr = ds_kreadptr(fw &+ 0x28)
+        emit(String(format: "FMAP %@ fw+0x28_raw=0x%llx arr=0x%llx", label, arrRaw, arr))
+        guard arr != 0, ds_isvalid(arr), zoneVA(arr) || kernelStatic(arr) else {
+            emit("FMAP \(label): map array not RAM, refused")
+            return
+        }
+        safeWords(arr, 0x40, label: "FMAP \(label) arr")
+        let c = safeKread32(arr &+ 0x14) ?? 0
+        let eRaw = ds_kread64(arr &+ 0x20)
+        let elems = ds_kreadptr(arr &+ 0x20)
+        emit(String(format: "FMAP %@ count=0x%x elems_raw=0x%llx elems=0x%llx",
+                    label, c, eRaw, elems))
+        guard c > 0, c <= 16, elems != 0, ds_isvalid(elems),
+              zoneVA(elems) || kernelStatic(elems) else { return }
+        var i = 0
+        while i < Int(c), i < 4 {
+            let map = ds_kreadptr(elems &+ UInt64(i) &* 8)
+            if map != 0, ds_isvalid(map), zoneVA(map) || kernelStatic(map) {
+                safeWords(map, 0x40, label: "FMAP \(label) m\(i)")
+                let off = ds_kread64(map &+ 0x28)
+                let fa = ds_kreadptr(map &+ 0x30)
+                let fl = ds_kread64(map &+ 0x38)
+                emit(String(format: "FMAP %@ m%d map=0x%llx off=0x%llx fa=0x%llx len=0x%llx",
+                            label, i, map, off, fa, fl))
+                if fa != 0, ds_isvalid(fa), zoneVA(fa) || kernelStatic(fa) {
+                    if 0x1b46d >= off, 0x1b46d < off &+ fl {
+                        probeFirmwareAt(fa &+ (0x1b46d &- off),
+                                        label: "\(label) map\(i)delta")
+                    }
+                    probeFirmwareAt(fa &+ 0x1b46d,
+                                    label: "\(label) map\(i)base")
+                }
+            } else {
+                emit(String(format: "FMAP %@ m%d map=0x%llx not RAM, refused",
+                            label, i, map))
             }
             i += 1
         }
@@ -2432,6 +2479,7 @@ final class AGXUATProbe {
                                     off, raw, ptr))
                     }
                     firmwareArray(fw, label: "RTBuddySIO")
+                    firmwareMaps(fw, label: "RTBuddySIO")
                 } else {
                     emit("FWANCHOR: fw vptr is not a static kernel pointer -> refuse")
                 }

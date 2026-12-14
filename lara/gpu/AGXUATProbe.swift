@@ -218,6 +218,12 @@ final class AGXUATProbe {
         let slide = laramgr.shared.kernslide != 0 ? laramgr.shared.kernslide : ds_get_kernel_slide()
         emit(String(format: "kernbase=0x%llx slide=0x%llx", kernbase, slide))
 
+        if step == 12 {
+            focusedSioDma()
+            emit("FOCUS: done")
+            return
+        }
+
         if step == 11 {
             userClientProbe()
             emit("FOCUS: done")
@@ -2686,6 +2692,51 @@ final class AGXUATProbe {
             }
             idx += 1
         }
+    }
+
+    /// Read-only dump of AppleSmartIODMAController (sio-dma): object head,
+    /// the +0x98 channel array used by startDMACommand, and the 0x48-byte
+    /// command slots at +0x1848 (fields set by FUN_9800b38).
+    private func focusedSioDma() {
+        emit("SDMA: start")
+        guard laramgr.shared.dsready else { emit("SDMA: KRW not ready"); return }
+        parkKRW()
+        guard loadIOKit() else { emit("SDMA: no IOKit"); return }
+        let task = ds_get_our_task()
+        guard ds_isvalid(task), plausibleHeapVA(task) else {
+            emit("SDMA: bad task")
+            return
+        }
+        let space = ds_kreadptr(task &+ IPC.taskItkSpace)
+        guard space != 0, ds_isvalid(space), plausibleHeapVA(space),
+              let table = ipcTable(space: space) else {
+            emit("SDMA: no ipc space/table")
+            return
+        }
+        var held: [UInt32] = []
+        defer {
+            for h in held { _ = ioObjectRelease?(h) }
+            parkKRW()
+        }
+        let d = resolveMatched("AppleSmartIODMAController", pathNeedle: "sio-dma",
+                               table: table, label: "SDMA", held: &held)
+        guard let obj = validateNode(d.node, port: d.port, label: "SDMA") else {
+            emit("SDMA: node rejected")
+            return
+        }
+        emit(String(format: "SDMA: obj=0x%llx vp=0x%llx", obj, ds_kreadptr(obj)))
+        safeWords(obj, 0x60, label: "SDMA head")
+        safeWords(obj &+ 0x90, 0x30, label: "SDMA +0x90")
+        safeWords(obj &+ 0x1800, 0x80, label: "SDMA +0x1800")
+        var i = 0
+        while i < 4 {
+            let base = obj &+ 0x1848 &+ UInt64(i) &* 0x48
+            safeWords(base, 0x48, label: "SDMA slot\(i)")
+            let ch = safeKread(obj &+ 0x98 &+ UInt64(i) &* 0x10) ?? 0
+            emit(String(format: "SDMA: ch%d +0x98[%d]=0x%llx", i, i, ch))
+            i += 1
+        }
+        emit("SDMA: done")
     }
 
     /// Open AppleSmartIOUserClient and enumerate a few selectors. Purely

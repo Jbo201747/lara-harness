@@ -2027,7 +2027,7 @@ final class AGXUATProbe {
         var i: UInt32 = 0
         while i < count, i < 8 {
             let seg = ds_kreadptr(elems &+ UInt64(i) &* 8)
-            if seg != 0, plausibleHeapVA(seg) {
+            if seg != 0, ds_isvalid(seg), (seg & 7) == 0 {
                 let ap18 = ds_kreadptr(seg &+ 0x18)
                 let ap20 = ds_kreadptr(seg &+ 0x20)
                 let iop = ds_kread64(seg &+ 0x28)
@@ -2035,7 +2035,7 @@ final class AGXUATProbe {
                 emit(String(format: "SEG %@ i%u seg=0x%llx +18=0x%llx +20=0x%llx iop=0x%llx size=0x%llx",
                             label, i, seg, ap18, ap20, iop, size))
                 for (ap, an) in [(ap18, "18"), (ap20, "20")] {
-                    guard plausibleHeapVA(ap) else { continue }
+                    guard ap != 0, ds_isvalid(ap), (ap & 7) == 0 else { continue }
                     for sigVA in [UInt64(0x1b46d), 0x1f46d] {
                         let target = 0x1_0000_0000 &+ sigVA
                         if iop <= target, target < iop &+ size {
@@ -2055,7 +2055,7 @@ final class AGXUATProbe {
         let arr = ds_kreadptr(fw &+ 0xa0)
         emit(String(format: "FWA %@ fw=0x%llx +0xa0_raw=0x%llx arr=0x%llx",
                     label, fw, arrRaw, arr))
-        guard plausibleHeapVA(arr) else { return }
+        guard arr != 0, ds_isvalid(arr), (arr & 7) == 0 else { return }
         safeWords(arr, 0x40, label: "FWA \(label) arr")
         for (co, eo) in [(UInt64(0x14), UInt64(0x28)),
                          (0x10, 0x28), (0x38, 0x30)] {
@@ -2063,7 +2063,7 @@ final class AGXUATProbe {
             let e = ds_kreadptr(arr &+ eo)
             emit(String(format: "FWA %@ count@0x%llx=%u elems@0x%llx=0x%llx",
                         label, co, c, eo, e))
-            if c > 0, c <= 64, plausibleHeapVA(e) {
+            if c > 0, c <= 64, e != 0, ds_isvalid(e), (e & 7) == 0 {
                 probeSegmentArray(e, count: c, label: label)
                 return
             }

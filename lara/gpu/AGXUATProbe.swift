@@ -1833,12 +1833,37 @@ final class AGXUATProbe {
                     emit(String(format: "SEGFMT %@ ap=0x%llx iop=0x%llx",
                                 label, f0, f1))
                     probeFirmwareSignature(f0, label: label)
+                    // If iopVA is the IOP-side VA of this segment, the
+                    // firmware signature sits at ap + (sigVA - segVA).
+                    if f1 >= 0x1_0000_0000 {
+                        let segVA = f1 - 0x1_0000_0000
+                        let sigVA: UInt64 = 0x1b46d
+                        if sigVA >= segVA, sigVA - segVA < 0x40_0000 {
+                            probeFirmwareAt(f0 &+ (sigVA - segVA),
+                                            label: "\(label) iopdelta")
+                        }
+                    }
                 }
             }
         }
         let regs = ds_kreadptr(obj &+ 0x100)
         if plausibleKernelVA(regs), (regs & 7) == 0 {
             safeWords(regs, 0x20, label: "FOL \(label) regs")
+            probeFirmwareSignature(regs, label: "\(label) +0x100")
+        }
+        // DART layout, only if the fields look like a count/array pair.
+        let ninst = safeKread32(obj &+ IPC.dartNinstOff) ?? 0
+        if ninst > 0, ninst <= 32 {
+            let arr = ds_kreadptr(obj &+ IPC.dartArrOff)
+            if plausibleHeapVA(arr) {
+                emit(String(format: "DART %@ ninst=0x%x arr=0x%llx",
+                            label, ninst, arr))
+                for i in 0..<Int(ninst) where i < 8 {
+                    let base = arr &+ UInt64(i) &* IPC.dartInstStride
+                    let pt = ds_kreadptr(base &+ IPC.dartInstPTOff)
+                    emit(String(format: "DART %@ i%d pt=0x%llx", label, i, pt))
+                }
+            }
         }
     }
 
@@ -1952,6 +1977,31 @@ final class AGXUATProbe {
                 return
             }
             d += 1
+        }
+    }
+
+    /// B59: test the firmware at an arbitrary address (used for the
+    /// iopVA-relative signature offset).
+    private func probeFirmwareAt(_ addr: UInt64, label: String) {
+        guard addr != 0, ds_isvalid(addr) else { return }
+        let aligned = addr & ~UInt64(7)
+        var bytes: [UInt8] = []
+        for k in 0..<5 {
+            guard let q = safeKread(aligned &+ UInt64(k * 8)) else {
+                emit("FW \(label) = <unreadable>")
+                return
+            }
+            for b in 0..<8 {
+                bytes.append(UInt8((q >> (8 * b)) & 0xff))
+            }
+        }
+        let start = Int(addr - aligned)
+        let sig = Array(bytes[start..<min(start + 32, bytes.count)])
+        let printable = sig.allSatisfy { $0 == 0 || (32...126).contains($0) }
+        if printable, let s = String(bytes: sig, encoding: .utf8) {
+            emit("FW \(label) = \"\(s)\"")
+        } else {
+            emit("FW \(label) = " + sig.map { String(format: "%02x", $0) }.joined())
         }
     }
 
@@ -2177,15 +2227,31 @@ final class AGXUATProbe {
                                    table: table, label: "SIOEndpoint1")
         if sioep != 0 { followObject(sioep, label: "SIOEndpoint1") }
 
-        // === B57/B58: chain walk + firmware signature ===
-        emit("C2C: record chain and firmware")
-        let sharedVp = ds_kreadptr(smartKobj != 0 ? smartKobj :
-                                   (dartKobj != 0 ? dartKobj : ascKobj))
-        emit(String(format: "CH sharedVp=0x%llx", sharedVp))
-        for (k, label) in [(smartKobj, "SmartIO"), (dartKobj, "DART"),
-                           (ascKobj, "ASC")] {
+        // === B59: the kobject is a hash node; +0x20 is the real object ===
+        emit("C2C: node -> object (+0x20)")
+        for (k, label, p) in [(smartKobj, "SmartIO", smartPort),
+                               (dartKobj, "DART", dartPort),
+                               (ascKobj, "ASC", ascPort)] {
             if k == 0 { continue }
-            chainWalk(k, sharedVp: sharedVp, label: label, depth: 4)
+            let obj = ds_kreadptr(k &+ 0x20)
+            let portField = ds_kreadptr(k &+ 0x18)
+            emit(String(format: "ROOT %@ node=0x%llx port_field=0x%llx obj=0x%llx match=%@",
+                        label, k, portField, obj,
+                        portField == p ? "yes" : "no"))
+            if obj != 0, plausibleHeapVA(obj) {
+                followObject(obj, label: "\(label) OBJ")
+            }
+        }
+        for (k, label) in [(buddy, "RTBuddySIO"), (a7nub, "A7IOPNub"),
+                           (sioep, "SIOEndpoint1")] {
+            if k == 0 { continue }
+            let obj = ds_kreadptr(k &+ 0x20)
+            let portField = ds_kreadptr(k &+ 0x18)
+            emit(String(format: "ROOT %@ node=0x%llx port_field=0x%llx obj=0x%llx",
+                        label, k, portField, obj))
+            if obj != 0, plausibleHeapVA(obj) {
+                followObject(obj, label: "\(label) OBJ")
+            }
         }
 
         if sioSvc != 0 {

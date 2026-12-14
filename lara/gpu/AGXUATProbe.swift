@@ -2329,6 +2329,7 @@ final class AGXUATProbe {
     private var dartGSize: UInt64 = 0
     private var dartLastRunPa: UInt64 = 0
     private var dartRunDumps = 0
+    private var dartSamples: [(pa: UInt64, va: UInt64, words: [UInt64])] = []
 
     /// Focused DART map walk: per-SID root -> L1 -> L2 -> L3 leaves, using the
     /// allocator's own index shifts (33,22,11,0) and the kernel aperture table
@@ -2390,6 +2391,7 @@ final class AGXUATProbe {
         dartWalkLeaves = 0
         dartWalkInternal = 0
         dartWalkLeavesAP = 0
+        dartSamples.removeAll()
         var sid = 0
         while sid < 3 {
             let st = ds_kreadptr(alloc &+ 0x1e0 &+ UInt64(sid) &* 8)
@@ -2402,6 +2404,49 @@ final class AGXUATProbe {
             sid += 1
         }
         emit("DARTW: done budget=\(dartWalkBudget) leaves=\(dartWalkLeaves)")
+        if dumpAP { sampleDartActivity() }
+    }
+
+    private func readWords(_ va: UInt64, _ n: Int) -> [UInt64]? {
+        var out: [UInt64] = []
+        var i = 0
+        while i < n {
+            guard let q = safeKread(va &+ UInt64(i * 8)) else { return nil }
+            out.append(q)
+            i += 1
+        }
+        return out
+    }
+
+    /// Three reads of each sampled AP leaf, 200 ms apart. A page that changes
+    /// while the device is otherwise idle is one the SIO DMA is actively
+    /// writing — the retarget candidate.
+    private func sampleDartActivity() {
+        guard !dartSamples.isEmpty else { emit("DARTLIVE: no samples"); return }
+        emit("DARTLIVE: sampling \(dartSamples.count) leaves")
+        var round = 0
+        while round < 3 {
+            round += 1
+            Thread.sleep(forTimeInterval: 0.2)
+            var changed = 0
+            var i = 0
+            while i < dartSamples.count {
+                if let w = readWords(dartSamples[i].va, 8) {
+                    let old = dartSamples[i].words
+                    if w != old {
+                        var d = 0
+                        while d < 8, w[d] == old[d] { d += 1 }
+                        emit(String(format: "DARTLIVE: r%d pa=0x%llx va=0x%llx q%d 0x%llx -> 0x%llx",
+                                    round, dartSamples[i].pa, dartSamples[i].va, d,
+                                    old[min(d, 7)], w[min(d, 7)]))
+                        dartSamples[i].words = w
+                        changed += 1
+                    }
+                }
+                i += 1
+            }
+            emit("DARTLIVE: r\(round) changed=\(changed)")
+        }
     }
 
     private func walkDartTable(_ table: UInt64, level: Int, sid: Int,
@@ -2430,6 +2475,9 @@ final class AGXUATProbe {
                             if pa != dartLastRunPa &+ 0x4000, dartRunDumps < 12 {
                                 safeWords(va, 0x40, label: "DARTB sid\(sid) pa=0x\(String(pa, radix: 16))")
                                 dartRunDumps += 1
+                            }
+                            if dartSamples.count < 24, let w = readWords(va, 8) {
+                                dartSamples.append((pa, va, w))
                             }
                             dartLastRunPa = pa
                         } else {

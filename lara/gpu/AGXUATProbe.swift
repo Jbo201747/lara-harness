@@ -2315,6 +2315,8 @@ final class AGXUATProbe {
     private var dartWalkBudget = 0
     private var dartWalkLeaves = 0
     private var dartWalkInternal = 0
+    private var dartWalkLeavesAP = 0
+    private var dartWalkAPBase: UInt64 = 0
 
     /// Focused DART map walk: per-SID root -> L1 -> L2 -> L3 leaves, using the
     /// allocator's own index shifts (33,22,11,0) and the kernel aperture table
@@ -2360,9 +2362,16 @@ final class AGXUATProbe {
             return
         }
         let ranges = uatRanges()
-        dartWalkBudget = 6000
+        let gVb = safeKread(0xffff_fff0_07a7_8c68 &+ slide) ?? 0
+        let gPb = safeKread(0xffff_fff0_07aa_99f0 &+ slide) ?? 0
+        let gPs = safeKread(0xffff_fff0_07aa_99f8 &+ slide) ?? 0
+        dartWalkAPBase = gPb
+        emit(String(format: "DARTW: gPhysBase=0x%llx gPhysSize=0x%llx gVirtBase=0x%llx",
+                    gPb, gPs, gVb))
+        dartWalkBudget = 60000
         dartWalkLeaves = 0
         dartWalkInternal = 0
+        dartWalkLeavesAP = 0
         var sid = 0
         while sid < 3 {
             let st = ds_kreadptr(alloc &+ 0x1e0 &+ UInt64(sid) &* 8)
@@ -2391,20 +2400,25 @@ final class AGXUATProbe {
             let pa = (e & 0x3F_FFFF_FC00) << 4
             let np = path | (UInt64(idx) << shift)
             if level >= 3 {
-                if dartWalkLeaves < 16 {
-                    let where_ = pa >= 0x100_0258_4000 ? "AP-managed" : "low-RAM"
-                    emit(String(format: "DARTW: sid%d LEAF iova=0x%llx entry=0x%llx pa=0x%llx %@",
-                                sid, np, e, pa, where_))
+                let isAP = dartWalkAPBase != 0 && pa >= dartWalkAPBase
+                if isAP, dartWalkLeavesAP < 32 {
+                    emit(String(format: "DARTW: sid%d LEAF-AP iova=0x%llx entry=0x%llx pa=0x%llx",
+                                sid, np, e, pa))
+                    dartWalkLeavesAP += 1
+                    dartWalkLeaves += 1
+                } else if !isAP, dartWalkLeaves < 32 {
+                    emit(String(format: "DARTW: sid%d LEAF iova=0x%llx entry=0x%llx pa=0x%llx low-RAM",
+                                sid, np, e, pa))
                     dartWalkLeaves += 1
                 }
             } else if let va = pa2va(pa, ranges) {
-                if dartWalkInternal < 40 {
+                if dartWalkInternal < 80 {
                     emit(String(format: "DARTW: sid%d L%d idx=%d entry=0x%llx pa=0x%llx va=0x%llx",
                                 sid, level, idx, e, pa, va))
                     dartWalkInternal += 1
                 }
                 walkDartTable(va, level: level + 1, sid: sid, path: np, ranges: ranges)
-            } else if dartWalkInternal < 40 {
+            } else if dartWalkInternal < 80 {
                 emit(String(format: "DARTW: sid%d L%d idx=%d pa=0x%llx no-va",
                             sid, level, idx, pa))
                 dartWalkInternal += 1

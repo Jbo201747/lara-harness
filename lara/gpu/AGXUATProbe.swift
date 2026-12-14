@@ -1861,6 +1861,58 @@ final class AGXUATProbe {
         return kobj
     }
 
+    /// B57: test the firmware signature at a candidate segment AP.
+    private func probeFirmwareSignature(_ base: UInt64, label: String) {
+        guard base != 0, ds_isvalid(base), plausibleHeapVA(base),
+              (base & 7) == 0 else { return }
+        for off in [UInt64(0), 0x1b46d, 0x1f46d] {
+            let a = base &+ off
+            let aligned = a & ~UInt64(7)
+            var bytes: [UInt8] = []
+            var ok = true
+            for k in 0..<5 {
+                guard let q = safeKread(aligned &+ UInt64(k * 8)) else {
+                    ok = false
+                    break
+                }
+                for b in 0..<8 {
+                    bytes.append(UInt8((q >> (8 * b)) & 0xff))
+                }
+            }
+            guard ok else {
+                emit("FW \(label)+0x\(String(off, radix: 16)) = <unreadable>")
+                continue
+            }
+            let start = Int(a - aligned)
+            let sig = Array(bytes[start..<min(start + 32, bytes.count)])
+            let printable = sig.allSatisfy { $0 == 0 || (32...126).contains($0) }
+            if printable, let s = String(bytes: sig, encoding: .utf8) {
+                emit("FW \(label)+0x\(String(off, radix: 16)) = \"\(s)\"")
+            } else {
+                emit("FW \(label)+0x\(String(off, radix: 16)) = " +
+                     sig.map { String(format: "%02x", $0) }.joined())
+            }
+        }
+    }
+
+    /// B57: walk the 0x28-byte kobject records and follow both interior
+    /// pointers of each node.
+    private func walkNodes(_ base: UInt64, label: String) {
+        guard base != 0, ds_isvalid(base), plausibleHeapVA(base) else { return }
+        for i in 0..<3 {
+            let node = base &+ UInt64(i) &* 0x28
+            guard plausibleHeapVA(node) else { continue }
+            for off in [UInt64(0x10), 0x20] {
+                let p = ds_kreadptr(node &+ off)
+                if p != 0, plausibleHeapVA(p) {
+                    emit(String(format: "NODE %@ i%d +0x%llx -> 0x%llx",
+                                label, i, off, p))
+                    followObject(p, label: "\(label) N\(i)+0x\(String(off, radix: 16))")
+                }
+            }
+        }
+    }
+
     private func ipcPortDiagnose() {
         emit("IPC DIAG: read-only, no autda")
         guard loadIOKit() else { emit("IPC DIAG: no IOKit"); return }
@@ -2082,6 +2134,37 @@ final class AGXUATProbe {
                                    pathNeedle: "SIOEndpoint1",
                                    table: table, label: "SIOEndpoint1")
         if sioep != 0 { followObject(sioep, label: "SIOEndpoint1") }
+
+        // === B57: record-node walk + firmware signature ===
+        emit("C2C: record nodes and firmware")
+        for (k, label) in [(smartKobj, "SmartIO"), (dartKobj, "DART"),
+                           (ascKobj, "ASC")] {
+            if k == 0 { continue }
+            walkNodes(k, label: label)
+        }
+
+        if smartKobj != 0 {
+            let real = ds_kreadptr(smartKobj &+ 0x10)
+            emit(String(format: "REAL SmartIO=0x%llx", real))
+            if plausibleHeapVA(real) {
+                let ep = ds_kreadptr(real &+ 0x98)
+                emit(String(format: "REAL SmartIO ep=0x%llx", ep))
+                if plausibleHeapVA(ep) {
+                    let seg = ds_kreadptr(ep &+ 0x10)
+                    emit(String(format: "REAL SmartIO seg=0x%llx", seg))
+                    if plausibleHeapVA(seg) {
+                        for i in 0..<4 {
+                            let e = seg &+ UInt64(i) &* 0x20
+                            let ap = ds_kread64(e)
+                            let iop = ds_kread64(e &+ 8)
+                            emit(String(format: "SEG%d ap=0x%llx iop=0x%llx",
+                                        i, ap, iop))
+                            probeFirmwareSignature(ap, label: "SEG\(i)")
+                        }
+                    }
+                }
+            }
+        }
 
         if sioSvc != 0 {
             _ = ioObjectRelease?(sioSvc)

@@ -16,45 +16,47 @@ struct GPURaceView: View {
                 }
                 .disabled(harness.running)
 
-                Button(harness.running ? "Running…" : "UAF B0: shared target") {
-                    harness.runUAFShared()
-                }
-                .disabled(harness.running)
-
-                Button(harness.running ? "Running…" : "UAF B1: freed target") {
-                    harness.runUAFFreed()
-                }
-                .disabled(harness.running)
-
-                Button(harness.running ? "Running…" : "UAF B1.1: file + chunks") {
-                    harness.runUAFB11()
-                }
-                .disabled(harness.running)
-
-                Button(harness.running ? "Running…" : "UAF B1.2: anon + chunks") {
-                    harness.runUAFB12()
-                }
-                .disabled(harness.running)
-
-                Button(harness.running ? "Running…" : "UAF B1.3: target read-back") {
-                    harness.runUAFB13()
-                }
-                .disabled(harness.running)
-
-                Button(harness.running ? "Running…" : "UAF B4: unretained + munmap") {
-                    harness.runUAFB4()
-                }
-                .disabled(harness.running)
-
-                Button(harness.running ? "Running…" : "UAF B5: arg-buffer target") {
-                    harness.runUAFB5()
-                }
-                .disabled(harness.running)
-
-                Button(harness.running ? "Running…" : "AGXUAT probe (read-only)") {
+                Button(harness.running ? "Running…" : "Probe (read-only)") {
                     harness.runAGXUATProbe()
                 }
                 .disabled(harness.running)
+
+                DisclosureGroup("Deprecated UAF tests") {
+                    Button(harness.running ? "Running…" : "UAF B0: shared target") {
+                        harness.runUAFShared()
+                    }
+                    .disabled(harness.running)
+
+                    Button(harness.running ? "Running…" : "UAF B1: freed target") {
+                        harness.runUAFFreed()
+                    }
+                    .disabled(harness.running)
+
+                    Button(harness.running ? "Running…" : "UAF B1.1: file + chunks") {
+                        harness.runUAFB11()
+                    }
+                    .disabled(harness.running)
+
+                    Button(harness.running ? "Running…" : "UAF B1.2: anon + chunks") {
+                        harness.runUAFB12()
+                    }
+                    .disabled(harness.running)
+
+                    Button(harness.running ? "Running…" : "UAF B1.3: target read-back") {
+                        harness.runUAFB13()
+                    }
+                    .disabled(harness.running)
+
+                    Button(harness.running ? "Running…" : "UAF B4: unretained + munmap") {
+                        harness.runUAFB4()
+                    }
+                    .disabled(harness.running)
+
+                    Button(harness.running ? "Running…" : "UAF B5: arg-buffer target") {
+                        harness.runUAFB5()
+                    }
+                    .disabled(harness.running)
+                }
 
                 Button("GPU sanity (in-process)") {
                     harness.sanity()

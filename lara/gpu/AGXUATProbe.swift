@@ -2356,6 +2356,7 @@ final class AGXUATProbe {
     private var dartGSize: UInt64 = 0
     private var dartLastRunPa: UInt64 = 0
     private var dartRunDumps = 0
+    private var dartFwLeaves = 0
     private var dartSamples: [(ea: UInt64, e: UInt64, pa: UInt64, va: UInt64, words: [UInt64])] = []
     private var dartChanged: [(ea: UInt64, e: UInt64, pa: UInt64)] = []
     private var dartRetarget = false
@@ -2417,6 +2418,7 @@ final class AGXUATProbe {
         dartGSize = gPs
         dartLastRunPa = 0
         dartRunDumps = 0
+        dartFwLeaves = 0
         emit(String(format: "DARTW: gPhysBase=0x%llx gPhysSize=0x%llx gVirtBase=0x%llx",
                     gPb, gPs, gVb))
         dartWalkBudget = 300000
@@ -2630,6 +2632,13 @@ final class AGXUATProbe {
             let pa = (e & 0x3F_FFFF_FC00) << 4
             let np = path | (UInt64(idx) << shift)
             if level >= 3 {
+                let pa0 = (e & 0x3F_FFFF_FC00) << 4
+                if pa0 >= 0x100_019f_c000, pa0 < 0x100_0258_4000,
+                   dartFwLeaves < 160 {
+                    emit(String(format: "DARTW: FWLEAF sid%d iova=0x%llx entry=0x%llx pa=0x%llx",
+                                sid, np, e, pa0))
+                    dartFwLeaves += 1
+                }
                 let isAP = dartWalkAPBase != 0 && pa >= dartWalkAPBase
                 if isAP {
                     var mapped: UInt64? = nil

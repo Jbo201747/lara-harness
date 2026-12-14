@@ -624,6 +624,35 @@ final class AGXUATProbe {
         emit("UATWALK: done")
     }
 
+    private var uatRangesCache: [PhysRange]?
+
+    /// Kernel phys→VA aperture table (`[K.uatPhysRangeGlobal]`), entries
+    /// {start_pa, virt_kva, pages<<14}. Cached per probe run. Read-only.
+    private func uatRanges() -> [PhysRange] {
+        if let c = uatRangesCache { return c }
+        var out: [PhysRange] = []
+        let slide = ds_get_kernel_slide()
+        let rt = safeKread(K.uatPhysRangeGlobal &+ slide) ?? 0
+        if rt != 0, ds_isvalid(rt) {
+            var off = 0
+            while off < 0x180 && out.count < 24 {
+                let start = safeKread(rt &+ UInt64(off)) ?? 0
+                let virt = safeKread(rt &+ UInt64(off + 8)) ?? 0
+                let pages = safeKread32(rt &+ UInt64(off + 0x10)) ?? 0
+                if start == 0 && virt == 0 && pages == 0 { break }
+                if pages != 0, pages < 0x100000, start != 0, ds_isvalid(virt) {
+                    let r = PhysRange(start: start, virt: virt, pages: UInt64(pages))
+                    out.append(r)
+                    emit(String(format: "PHYS range start=0x%llx virt=0x%llx pages=0x%llx span=0x%llx",
+                                r.start, r.virt, r.pages, r.pages << 14))
+                }
+                off += 0x18
+            }
+        }
+        uatRangesCache = out
+        return out
+    }
+
     private func pa2va(_ pa: UInt64, _ ranges: [PhysRange]) -> UInt64? {
         if pa == 0 { return nil }
         for r in ranges {
@@ -2049,8 +2078,13 @@ final class AGXUATProbe {
     /// B59: test the firmware at an arbitrary address (used for the
     /// iopVA-relative signature offset).
     private func probeFirmwareAt(_ addr: UInt64, label: String) {
-        // Only RAM VAs: an MMIO VA here is an LLC bus error, not a data abort.
-        guard addr != 0, ds_isvalid(addr), zoneVA(addr) || kernelStatic(addr) else {
+        // RAM-range check only. `addr` is often base + 0x1b46d and therefore
+        // deliberately unaligned; the reads below align to 8 bytes themselves.
+        // (The old zoneVA() gate required alignment and silently refused every
+        // signature probe at +0x1b46d.)
+        guard addr != 0, ds_isvalid(addr),
+              addr >= 0xffff_ffd8_0000_0000,
+              addr < 0xffff_fff4_0000_0000 else {
             emit("FW \(label) = <not RAM, refused>")
             return
         }
@@ -2086,10 +2120,32 @@ final class AGXUATProbe {
             let seg = ds_kreadptr(elems &+ UInt64(i) &* 8)
             if seg != 0, ds_isvalid(seg), zoneVA(seg) || kernelStatic(seg) {
                 safeWords(seg, 0x48, label: "SEGRAW \(label) i\(i)")
+                let ap18Raw = ds_kread64(seg &+ 0x18)
+                let ap20Raw = ds_kread64(seg &+ 0x20)
                 let ap18 = ds_kreadptr(seg &+ 0x18)
                 let ap20 = ds_kreadptr(seg &+ 0x20)
                 let iop = ds_kread64(seg &+ 0x28)
                 let size = ds_kread64(seg &+ 0x30)
+
+                // +0x18/+0x20 are full physical addresses (DRAM base
+                // 0x100_00000000 on this SoC) paired with a length. Translate
+                // them through the kernel aperture table and read RAM only.
+                let ranges = uatRanges()
+                for (pa, tag) in [(ap18Raw, "18"), (ap20Raw, "20")] {
+                    guard pa != 0 else { continue }
+                    if let va = pa2va(pa, ranges) {
+                        emit(String(format: "PA2VA %@ i%u%@ pa=0x%llx va=0x%llx",
+                                    label, i, tag, pa, va))
+                        safeWords(va, 0x20, label: "FWIMG \(label) i\(i)\(tag)")
+                        for off in [UInt64(0x1b46d), 0x1c000] {
+                            self.probeFirmwareAt(va &+ off,
+                                label: "\(label) i\(i)\(tag)+0x\(String(off, radix: 16))")
+                        }
+                    } else {
+                        emit(String(format: "PA2VA %@ i%u%@ pa=0x%llx no aperture range",
+                                    label, i, tag, pa))
+                    }
+                }
                 emit(String(format: "SEG %@ i%u seg_raw=0x%llx seg=0x%llx +18=0x%llx +20=0x%llx iop=0x%llx size=0x%llx",
                             label, i, segRaw, seg, ap18, ap20, iop, size))
                 let iopSane = (iop < 0x2000_0000) ||

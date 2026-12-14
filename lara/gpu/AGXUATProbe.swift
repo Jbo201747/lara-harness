@@ -1756,9 +1756,29 @@ final class AGXUATProbe {
         return String(bytes: bytes, encoding: .utf8)
     }
 
+    /// Search a bounded 64-byte block at `addr` for a class-name substring.
+    /// Handles both `const char*` and `OSSymbol` objects (which have a header
+    /// before the characters). Returns the matched name, not the whole block.
+    private func nameInBlock(_ addr: UInt64, names: [String], max: Int) -> String? {
+        var bytes: [UInt8] = []
+        var o = 0
+        while o < max {
+            guard ds_isvalid(addr &+ UInt64(o)),
+                  let q = safeKread(addr &+ UInt64(o)) else { break }
+            for i in 0..<8 {
+                bytes.append(UInt8((q >> (8 * i)) & 0xff))
+            }
+            o += 8
+        }
+        guard !bytes.isEmpty,
+              let s = String(bytes: bytes, encoding: .isoLatin1) else { return nil }
+        return names.first { s.contains($0) }
+    }
+
     /// Category 2, C2.1: print the object window and look for the concrete
     /// class name. A qword is only followed after xpaci + range + alignment
-    /// checks, and the string must start with printable ASCII.
+    /// checks; the name is searched in a bounded block, so an OSSymbol header
+    /// does not hide it.
     private func inspectKobject(_ kobj: UInt64, label: String) -> UInt64 {
         guard kobj != 0, ds_isvalid(kobj), plausibleHeapVA(kobj) else {
             emit("OBJ \(label): no kobject")
@@ -1770,12 +1790,14 @@ final class AGXUATProbe {
         var off: UInt64 = 0
         while off < 0x60 {
             let v = ds_kreadptr(kobj &+ off)
-            if v != 0, ds_isvalid(v), plausibleKernelVA(v), (v & 7) == 0,
-               let s = readCString(v, max: 48), !s.isEmpty {
-                let hit = names.first { s.contains($0) }
-                emit(String(format: "CN %@: +0x%llx -> 0x%llx \"%@\"%@",
-                            label, off, v, s,
-                            hit != nil ? " MATCH:\(hit!)" : ""))
+            if v != 0, ds_isvalid(v), plausibleKernelVA(v), (v & 7) == 0 {
+                if let hit = nameInBlock(v, names: names, max: 64) {
+                    emit(String(format: "CN %@: +0x%llx -> 0x%llx MATCH:%@",
+                                label, off, v, hit))
+                } else if let s = readCString(v, max: 48), !s.isEmpty {
+                    emit(String(format: "CN %@: +0x%llx -> 0x%llx \"%@\"",
+                                label, off, v, s))
+                }
             }
             off += 8
         }

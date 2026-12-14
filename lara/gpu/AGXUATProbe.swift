@@ -207,6 +207,12 @@ final class AGXUATProbe {
         let slide = laramgr.shared.kernslide != 0 ? laramgr.shared.kernslide : ds_get_kernel_slide()
         emit(String(format: "kernbase=0x%llx slide=0x%llx", kernbase, slide))
 
+        if step == 6 {
+            focusedFirmware()
+            emit("FOCUS: done")
+            return
+        }
+
         if focusOnly {
             ipcPortDiagnose(limit: step)
             emit("FOCUS: done")
@@ -2287,6 +2293,151 @@ final class AGXUATProbe {
                 return
             }
         }
+    }
+
+    /// Focused firmware read: RTBuddy(SIO) node -> +0x21e0 -> segment table ->
+    /// physical address -> kernel linear map (`phystokv`) -> bytes compared
+    /// with the actual firmware file. Prints ~12 lines, nothing else.
+    private func focusedFirmware() {
+        emit("FWFOCUS: start")
+        guard laramgr.shared.dsready else { emit("FWFOCUS: KRW not ready"); return }
+        parkKRW()
+        guard loadIOKit() else { emit("FWFOCUS: no IOKit"); return }
+        let slide = ds_get_kernel_slide()
+        let task = ds_get_our_task()
+        guard ds_isvalid(task), plausibleHeapVA(task) else {
+            emit("FWFOCUS: bad task")
+            return
+        }
+        let space = ds_kreadptr(task &+ IPC.taskItkSpace)
+        guard space != 0, ds_isvalid(space), plausibleHeapVA(space),
+              let table = ipcTable(space: space) else {
+            emit("FWFOCUS: no ipc space/table")
+            return
+        }
+        var held: [UInt32] = []
+        defer {
+            for h in held { _ = ioObjectRelease?(h) }
+            parkKRW()
+        }
+
+        let buddy = resolveMatched("RTBuddy", pathNeedle: "RTBuddy(SIO)",
+                                   table: table, label: "RTBuddySIO", held: &held)
+        guard let bObj = validateNode(buddy.node, port: buddy.port,
+                                      label: "RTBuddySIO") else {
+            emit("FWFOCUS: node rejected")
+            return
+        }
+        let fw = ds_kreadptr(bObj &+ 0x21e0)
+        emit(String(format: "FWFOCUS: RTBuddy=0x%llx +0x21e0=0x%llx", bObj, fw))
+        guard fw != 0, zoneVA(fw), (fw & 7) == 0 else {
+            emit("FWFOCUS: no firmware object")
+            return
+        }
+        let fwVp = ds_kreadptr(fw)
+        guard kernelStatic(fwVp) else {
+            emit("FWFOCUS: fw vptr not static")
+            return
+        }
+        let arr = ds_kreadptr(fw &+ 0xa0)
+        guard arr != 0, ds_isvalid(arr), zoneVA(arr) || kernelStatic(arr) else {
+            emit("FWFOCUS: no segment array")
+            return
+        }
+        let count = safeKread32(arr &+ 0x14) ?? 0
+        let elems = ds_kreadptr(arr &+ 0x20)
+        emit(String(format: "FWFOCUS: arr=0x%llx count=%u elems=0x%llx",
+                    arr, count, elems))
+        guard count > 0, count <= 8, elems != 0, ds_isvalid(elems),
+              zoneVA(elems) || kernelStatic(elems) else { return }
+
+        var segs: [(pa: UInt64, size: UInt64, iop: UInt64)] = []
+        var i: UInt32 = 0
+        while i < count {
+            let seg = ds_kreadptr(elems &+ UInt64(i) &* 8)
+            if seg != 0, ds_isvalid(seg), zoneVA(seg) || kernelStatic(seg) {
+                let pa = ds_kread64(seg &+ 0x18)
+                let size = ds_kread64(seg &+ 0x30)
+                let iop = ds_kread64(seg &+ 0x28)
+                emit(String(format: "FWSEG i%u pa=0x%llx size=0x%llx iop=0x%llx",
+                            i, pa, size, iop))
+                if pa != 0, size > 0 { segs.append((pa, size, iop)) }
+            }
+            i += 1
+        }
+
+        // boot_args -> gVirtBase / gPhysBase / gPhysSize (arm_vm_init).
+        let vb = safeKread(0xffff_fff0_07a7_8c68 &+ slide) ?? 0
+        let pb = safeKread(0xffff_fff0_07aa_99f0 &+ slide) ?? 0
+        let ps = safeKread(0xffff_fff0_07aa_99f8 &+ slide) ?? 0
+        emit(String(format: "PHYSBASE gVirtBase=0x%llx gPhysBase=0x%llx gPhysSize=0x%llx",
+                    vb, pb, ps))
+        guard vb != 0, pb != 0, ps > 0x1000_0000, ps < 0x10_0000_0000,
+              (pb & 0x3fff) == 0, (vb & 0x3fff) == 0 else {
+            emit("PHYSBASE: implausible values, refusing")
+            return
+        }
+        guard !segs.isEmpty else { emit("FWFOCUS: no segments"); return }
+
+        for (pa, size, iop) in segs {
+            if pa >= pb, pa < pb &+ ps {
+                let va = vb &+ (pa &- pb)
+                emit(String(format: "LINEAR pa=0x%llx size=0x%llx inside=YES va=0x%llx",
+                            pa, size, va))
+                if iop == 0 {
+                    fwBytes(va, Self.fwTextHead, "TEXT0")
+                }
+                if iop == 0x1c000 {
+                    fwBytes(va, Self.fwDataHead, "DATA0")
+                }
+                if iop <= 0x1b46d, 0x1b46d < iop &+ size {
+                    fwBytes(va &+ (0x1b46d &- iop), Self.fwSignature, "SIG")
+                }
+            } else {
+                emit(String(format: "LINEAR pa=0x%llx size=0x%llx inside=NO (gPhysBase..+gPhysSize)",
+                            pa, size))
+            }
+        }
+    }
+
+    private static let fwTextHead: [UInt8] = [
+        0x81, 0x00, 0x00, 0x14, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ]
+    private static let fwSignature: [UInt8] = [
+        0x4d, 0x4d, 0x55, 0x20, 0x6f, 0x75, 0x74, 0x20,
+        0x6f, 0x66, 0x20, 0x74, 0x61, 0x62, 0x6c, 0x65,
+        0x73, 0x3a, 0x20, 0x25, 0x7a, 0x75, 0x2c, 0x25,
+        0x7a, 0x75, 0x00, 0x4d, 0x4d, 0x55, 0x20, 0x70,
+    ]
+    private static let fwDataHead: [UInt8] = [
+        0x4c, 0x3d, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x84, 0x83, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x2c, 0x88, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x40, 0x8d, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ]
+
+    /// Read up to 32 bytes through the guarded qword reader and compare with
+    /// an expected byte string from the firmware file. One line per call.
+    private func fwBytes(_ addr: UInt64, _ want: [UInt8], _ label: String) {
+        let aligned = addr & ~UInt64(7)
+        let skip = Int(addr &- aligned)
+        let need = skip + want.count
+        var bytes: [UInt8] = []
+        var off = 0
+        while off < need {
+            guard let q = safeKread(aligned &+ UInt64(off)) else {
+                emit("FWBYTES \(label): unreadable")
+                return
+            }
+            for b in 0..<8 { bytes.append(UInt8((q >> (8 * b)) & 0xff)) }
+            off += 8
+        }
+        let slice = Array(bytes[skip..<min(need, bytes.count)])
+        let hex = slice.map { String(format: "%02x", $0) }.joined()
+        emit("FWBYTES \(label) = \(hex) \(slice == want ? "MATCH" : "no-match")")
     }
 
     private func ipcPortDiagnose(limit: Int) {

@@ -1804,6 +1804,63 @@ final class AGXUATProbe {
         return kobj
     }
 
+    /// B56: inspect a candidate object and the fields that matter for the
+    /// SmartIO route. Read-only; no pointers are followed without a heap
+    /// range + alignment + ds_isvalid check.
+    private func followObject(_ obj: UInt64, label: String) {
+        guard obj != 0, ds_isvalid(obj), plausibleHeapVA(obj) else {
+            emit("FOL \(label): not a heap pointer")
+            return
+        }
+        _ = inspectKobject(obj, label: label)
+        for off in [UInt64(0x90), 0x98, 0xa0, 0xa8, 0x838, 0x850, 0x100] {
+            let raw = ds_kread64(obj &+ off)
+            let p = ds_kreadptr(obj &+ off)
+            emit(String(format: "FOL %@ +0x%llx raw=0x%llx ptr=0x%llx",
+                        label, off, raw, p))
+        }
+        let ep = ds_kreadptr(obj &+ 0x98)
+        if plausibleHeapVA(ep) {
+            safeWords(ep, 0x40, label: "FOL \(label) ep")
+            let seg = ds_kreadptr(ep &+ 0x10)
+            if plausibleHeapVA(seg) {
+                safeWords(seg, 0x40, label: "FOL \(label) seg")
+            }
+        }
+        let regs = ds_kreadptr(obj &+ 0x100)
+        if plausibleKernelVA(regs), (regs & 7) == 0 {
+            safeWords(regs, 0x20, label: "FOL \(label) regs")
+        }
+    }
+
+    /// Resolve a matched service by class name + path substring.
+    private func resolveMatched(_ className: String, pathNeedle: String,
+                                table: (base: UInt64, size: UInt64),
+                                label: String) -> UInt64 {
+        guard let m = className.withCString({ ioServiceMatching?($0) }),
+              let get = ioServiceGetMatchingServices else { return 0 }
+        var iter: UInt32 = 0
+        if get(0, m, &iter) != 0 { return 0 }
+        var kobj: UInt64 = 0
+        var seen = 0
+        while seen < 64 {
+            let svc = ioIteratorNext?(iter) ?? 0
+            if svc == 0 { break }
+            seen += 1
+            let path = ioPath(svc)
+            if path.contains(pathNeedle), kobj == 0 {
+                emit(String(format: "%@: svc=0x%x path=%@", label, svc, path))
+                if let p = ipcPortLookup(svc, table: table.base,
+                                         size: table.size, label: label) {
+                    kobj = ipcPortInspect(p, label: label, expectedVTable: 0)
+                }
+            }
+            _ = ioObjectRelease?(svc)
+        }
+        _ = ioObjectRelease?(iter)
+        return kobj
+    }
+
     private func ipcPortDiagnose() {
         emit("IPC DIAG: read-only, no autda")
         guard loadIOKit() else { emit("IPC DIAG: no IOKit"); return }
@@ -1995,6 +2052,34 @@ final class AGXUATProbe {
                 }
             }
         }
+
+        // === B56: object-layer hop ===
+        emit("C2B: interior objects")
+        for (k, label) in [(smartKobj, "SmartIO"), (dartKobj, "DART"),
+                           (ascKobj, "ASC")] {
+            if k == 0 { continue }
+            for off in [UInt64(0x10), 0x20] {
+                let p = ds_kreadptr(k &+ off)
+                if p != 0, p != smartPort, p != dartPort, p != ascPort {
+                    emit(String(format: "IN %@ +0x%llx -> 0x%llx",
+                                label, off, p))
+                    followObject(p, label: "\(label)+0x\(String(off, radix: 16))")
+                }
+            }
+        }
+
+        let buddy = resolveMatched("RTBuddy", pathNeedle: "RTBuddy(SIO)",
+                                   table: table, label: "RTBuddySIO")
+        if buddy != 0 { followObject(buddy, label: "RTBuddySIO") }
+
+        let a7nub = resolveMatched("AppleA7IOPNub", pathNeedle: "iop-sio-nub",
+                                   table: table, label: "A7IOPNub")
+        if a7nub != 0 { followObject(a7nub, label: "A7IOPNub") }
+
+        let sioep = resolveMatched("RTBuddyEndpointService",
+                                   pathNeedle: "SIOEndpoint1",
+                                   table: table, label: "SIOEndpoint1")
+        if sioep != 0 { followObject(sioep, label: "SIOEndpoint1") }
 
         if sioSvc != 0 {
             _ = ioObjectRelease?(sioSvc)

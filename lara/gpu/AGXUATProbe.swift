@@ -2504,40 +2504,52 @@ final class AGXUATProbe {
         return nil
     }
 
-    /// Retarget one live audio leaf at the Metal buffer's PA, watch the buffer
-    /// for DMA-written samples, then restore the original entry.
+    /// Retarget each live audio leaf, in turn, at the Metal buffer's PA. Stop
+    /// at the first leaf that makes DMA-written samples appear in the buffer.
+    /// Every modified entry is restored before moving on.
     private func performRetarget() {
         guard let buf = metalBuf, dartRetargetPA != 0 else {
             emit("RETGT: not armed")
             return
         }
-        guard let ch = dartChanged.first else {
+        guard !dartChanged.isEmpty else {
             emit("RETGT: no live leaf found (nothing changed)")
             return
         }
         let mask: UInt64 = 0x3F_FFFF_FC00
-        let newE = (ch.e & ~mask) | ((dartRetargetPA >> 4) & mask)
-        emit(String(format: "RETGT: leaf ea=0x%llx pa=0x%llx entry 0x%llx -> 0x%llx (dstPA=0x%llx)",
-                    ch.ea, ch.pa, ch.e, newE, dartRetargetPA))
         let markerQ = UInt64(metalMarker) | (UInt64(metalMarker) << 32)
-        ds_kwrite64(ch.ea, newE)
-        Thread.sleep(forTimeInterval: 1.0)
-        let words = buf.contents().bindMemory(to: UInt64.self,
-                                              capacity: Int(K.pageSize) / 8)
-        var changed = 0
-        var first: UInt64 = 0
-        var i = 0
-        while i < Int(K.pageSize) / 8 {
-            if words[i] != markerQ {
-                if changed == 0 { first = words[i] }
-                changed += 1
+        var tried = Set<UInt64>()
+        for ch in dartChanged {
+            if tried.contains(ch.ea) { continue }
+            tried.insert(ch.ea)
+            let newE = (ch.e & ~mask) | ((dartRetargetPA >> 4) & mask)
+            emit(String(format: "RETGT: leaf ea=0x%llx pa=0x%llx entry 0x%llx -> 0x%llx (dstPA=0x%llx)",
+                        ch.ea, ch.pa, ch.e, newE, dartRetargetPA))
+            ds_kwrite64(ch.ea, newE)
+            Thread.sleep(forTimeInterval: 1.0)
+            let words = buf.contents().bindMemory(to: UInt64.self,
+                                                  capacity: Int(K.pageSize) / 8)
+            var changed = 0
+            var first: UInt64 = 0
+            var i = 0
+            while i < Int(K.pageSize) / 8 {
+                if words[i] != markerQ {
+                    if changed == 0 { first = words[i] }
+                    changed += 1
+                }
+                i += 1
             }
-            i += 1
+            emit(String(format: "RETGT: after 1s dst changed=%d/%d first=0x%llx",
+                        changed, Int(K.pageSize) / 8, first))
+            ds_kwrite64(ch.ea, ch.e)
+            emit("RETGT: restored original entry")
+            if changed != 0 {
+                emit(String(format: "RETGT: DMA WRITE CONFIRMED via ea=0x%llx pa=0x%llx",
+                            ch.ea, ch.pa))
+                return
+            }
         }
-        emit(String(format: "RETGT: after 1s dst changed=%d/%d first=0x%llx",
-                    changed, Int(K.pageSize) / 8, first))
-        ds_kwrite64(ch.ea, ch.e)
-        emit("RETGT: restored original entry")
+        emit("RETGT: no DMA writes observed on any live leaf")
     }
 
     private func readWords(_ va: UInt64, _ n: Int) -> [UInt64]? {

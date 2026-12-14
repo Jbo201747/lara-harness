@@ -207,6 +207,12 @@ final class AGXUATProbe {
         let slide = laramgr.shared.kernslide != 0 ? laramgr.shared.kernslide : ds_get_kernel_slide()
         emit(String(format: "kernbase=0x%llx slide=0x%llx", kernbase, slide))
 
+        if step == 9 {
+            focusedDARTWalk(true)
+            emit("FOCUS: done")
+            return
+        }
+
         if step == 8 {
             focusedDARTWalk()
             emit("FOCUS: done")
@@ -2317,11 +2323,17 @@ final class AGXUATProbe {
     private var dartWalkInternal = 0
     private var dartWalkLeavesAP = 0
     private var dartWalkAPBase: UInt64 = 0
+    private var dartDumpAP = false
+    private var dartGVirt: UInt64 = 0
+    private var dartGPhys: UInt64 = 0
+    private var dartGSize: UInt64 = 0
+    private var dartLastRunPa: UInt64 = 0
+    private var dartRunDumps = 0
 
     /// Focused DART map walk: per-SID root -> L1 -> L2 -> L3 leaves, using the
     /// allocator's own index shifts (33,22,11,0) and the kernel aperture table
     /// for table PA -> VA. Prints a bounded tree and leaf PAs. Read-only.
-    private func focusedDARTWalk() {
+    private func focusedDARTWalk(_ dumpAP: Bool = false) {
         emit("DARTW: start")
         guard laramgr.shared.dsready else { emit("DARTW: KRW not ready"); return }
         parkKRW()
@@ -2366,6 +2378,12 @@ final class AGXUATProbe {
         let gPb = safeKread(0xffff_fff0_07aa_99f0 &+ slide) ?? 0
         let gPs = safeKread(0xffff_fff0_07aa_99f8 &+ slide) ?? 0
         dartWalkAPBase = gPb
+        dartDumpAP = dumpAP
+        dartGVirt = gVb
+        dartGPhys = gPb
+        dartGSize = gPs
+        dartLastRunPa = 0
+        dartRunDumps = 0
         emit(String(format: "DARTW: gPhysBase=0x%llx gPhysSize=0x%llx gVirtBase=0x%llx",
                     gPb, gPs, gVb))
         dartWalkBudget = 60000
@@ -2401,9 +2419,19 @@ final class AGXUATProbe {
             let np = path | (UInt64(idx) << shift)
             if level >= 3 {
                 let isAP = dartWalkAPBase != 0 && pa >= dartWalkAPBase
-                if isAP, dartWalkLeavesAP < 32 {
-                    emit(String(format: "DARTW: sid%d LEAF-AP iova=0x%llx entry=0x%llx pa=0x%llx",
-                                sid, np, e, pa))
+                if isAP, dartWalkLeavesAP < 64 {
+                    var line = String(format: "DARTW: sid%d LEAF-AP iova=0x%llx entry=0x%llx pa=0x%llx",
+                                      sid, np, e, pa)
+                    if dartDumpAP, dartGPhys != 0, pa < dartGPhys &+ dartGSize {
+                        let va = dartGVirt &+ (pa &- dartGPhys)
+                        line += String(format: " va=0x%llx", va)
+                        if pa != dartLastRunPa &+ 0x4000, dartRunDumps < 12 {
+                            safeWords(va, 0x40, label: "DARTB sid\(sid) pa=0x\(String(pa, radix: 16))")
+                            dartRunDumps += 1
+                        }
+                        dartLastRunPa = pa
+                    }
+                    emit(line)
                     dartWalkLeavesAP += 1
                     dartWalkLeaves += 1
                 } else if !isAP, dartWalkLeaves < 32 {

@@ -36,6 +36,11 @@ struct GPURaceView: View {
                 }
                 .disabled(harness.running)
 
+                Button(harness.running ? "Running…" : "DART AP buffers (focused)") {
+                    harness.runAGXUATProbe(step: 9)
+                }
+                .disabled(harness.running)
+
                 DisclosureGroup("Deprecated UAF tests") {
                     Button(harness.running ? "Running…" : "UAF B0: shared target") {
                         harness.runUAFShared()

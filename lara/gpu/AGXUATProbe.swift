@@ -2387,7 +2387,7 @@ final class AGXUATProbe {
         dartRunDumps = 0
         emit(String(format: "DARTW: gPhysBase=0x%llx gPhysSize=0x%llx gVirtBase=0x%llx",
                     gPb, gPs, gVb))
-        dartWalkBudget = 60000
+        dartWalkBudget = 300000
         dartWalkLeaves = 0
         dartWalkInternal = 0
         dartWalkLeavesAP = 0
@@ -2403,7 +2403,7 @@ final class AGXUATProbe {
             }
             sid += 1
         }
-        emit("DARTW: done budget=\(dartWalkBudget) leaves=\(dartWalkLeaves)")
+        emit("DARTW: done budget=\(dartWalkBudget) leaves=\(dartWalkLeaves) sampled=\(dartSamples.count)")
         if dumpAP { sampleDartActivity() }
     }
 
@@ -2464,27 +2464,31 @@ final class AGXUATProbe {
             let np = path | (UInt64(idx) << shift)
             if level >= 3 {
                 let isAP = dartWalkAPBase != 0 && pa >= dartWalkAPBase
-                if isAP, dartWalkLeavesAP < 64 {
-                    var line = String(format: "DARTW: sid%d LEAF-AP iova=0x%llx entry=0x%llx pa=0x%llx",
-                                      sid, np, e, pa)
-                    if dartDumpAP {
-                        // Only read through a range the aperture table actually
-                        // maps. Managed DRAM is NOT fully linear: holes fault.
-                        if let va = pa2va(pa, ranges) {
-                            line += String(format: " va=0x%llx", va)
-                            if pa != dartLastRunPa &+ 0x4000, dartRunDumps < 12 {
-                                safeWords(va, 0x40, label: "DARTB sid\(sid) pa=0x\(String(pa, radix: 16))")
-                                dartRunDumps += 1
-                            }
-                            if dartSamples.count < 24, let w = readWords(va, 8) {
-                                dartSamples.append((pa, va, w))
-                            }
-                            dartLastRunPa = pa
-                        } else {
-                            line += " va=none"
+                if isAP {
+                    var mapped: UInt64? = nil
+                    if dartDumpAP, let v = pa2va(pa, ranges) {
+                        mapped = v
+                        if dartSamples.count < 4096, let w = readWords(v, 8) {
+                            dartSamples.append((pa, v, w))
                         }
+                        if pa != dartLastRunPa &+ 0x4000, dartRunDumps < 12 {
+                            safeWords(v, 0x40, label: "DARTB sid\(sid) pa=0x\(String(pa, radix: 16))")
+                            dartRunDumps += 1
+                        }
+                        dartLastRunPa = pa
                     }
-                    emit(line)
+                    if dartWalkLeavesAP < 64 {
+                        var line = String(format: "DARTW: sid%d LEAF-AP iova=0x%llx entry=0x%llx pa=0x%llx",
+                                          sid, np, e, pa)
+                        if dartDumpAP {
+                            if let v = mapped {
+                                line += String(format: " va=0x%llx", v)
+                            } else {
+                                line += " va=none"
+                            }
+                        }
+                        emit(line)
+                    }
                     dartWalkLeavesAP += 1
                     dartWalkLeaves += 1
                 } else if !isAP, dartWalkLeaves < 32 {

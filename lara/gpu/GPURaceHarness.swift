@@ -34,7 +34,7 @@ final class GPURaceHarness: ObservableObject {
     // AGXUnifiedAddressTranslator and dump the L1/L2/L3/PTE for two 16 KB
     // Metal buffers. Never writes a PTE.
     // step: 1 S1 IPC, 2 S2a ports, 3 S2b C2 objects, 4 S2c ASC/DART, 5 S3.
-    func runAGXUATProbe(step: Int = 2) {
+    func runAGXUATProbe(step: Int = 5) {
         guard !running else { return }
         running = true
         lines.removeAll()

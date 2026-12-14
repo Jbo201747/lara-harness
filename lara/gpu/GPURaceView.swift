@@ -2,13 +2,6 @@ import SwiftUI
 
 struct GPURaceView: View {
     @StateObject private var harness = GPURaceHarness()
-    private let probeSteps: [(Int, String)] = [
-        (1, "Probe S1: IPC"),
-        (2, "Probe S2a: service ports"),
-        (3, "Probe S2b: C2 objects"),
-        (4, "Probe S2c: ASC/DART"),
-        (5, "Probe S3: object follows"),
-    ]
 
     var body: some View {
         List {
@@ -23,12 +16,10 @@ struct GPURaceView: View {
                 }
                 .disabled(harness.running)
 
-                ForEach(probeSteps, id: \.0) { step, title in
-                    Button(harness.running ? "Running…" : title) {
-                        harness.runAGXUATProbe(step: step)
-                    }
-                    .disabled(harness.running)
+                Button(harness.running ? "Running…" : "Probe (read-only)") {
+                    harness.runAGXUATProbe(step: 5)
                 }
+                .disabled(harness.running)
 
                 DisclosureGroup("Deprecated UAF tests") {
                     Button(harness.running ? "Running…" : "UAF B0: shared target") {
@@ -72,7 +63,7 @@ struct GPURaceView: View {
                 }
                 .disabled(harness.running)
             } footer: {
-                Text("B0: split shared pages. B1: anon target, 64 MB pool. B1.1: file target + 16 KB chunks. B1.2: anon + 16 KB chunks. B1.3: target read-back. B4: unretained command buffer. B5: retained gate, target via argument buffer; the client waits for started, then frees the target. A marker in a post-death chunk is the write-after-free result. AGXUAT probe: read-only SPTM/SmartIO steps — S1 IPC, S2a ports, S2b objects, S2c ASC/DART, S3 object follows; it never writes a PTE. Each run logs to a fresh /lara_probe_<ms>_s<N>.log.")
+                Text("B0: split shared pages. B1: anon target, 64 MB pool. B1.1: file target + 16 KB chunks. B1.2: anon + 16 KB chunks. B1.3: target read-back. B4: unretained command buffer. B5: retained gate, target via argument buffer; the client waits for started, then frees the target. A marker in a post-death chunk is the write-after-free result. AGXUAT probe: one read-only pass (IPC, S2a ports, S2b objects, S2c ASC/DART, S3 follows) that also anchors RTBuddy+0x21e0; it never writes a PTE. Each run logs to a fresh /lara_probe_<ms>_s<N>.log.")
                     .font(.footnote)
             }
 

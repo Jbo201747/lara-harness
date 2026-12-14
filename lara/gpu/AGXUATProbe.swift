@@ -161,6 +161,7 @@ final class AGXUATProbe {
     private typealias IORegistryEntryFromPathFn = @convention(c) (UInt32, UnsafePointer<CChar>?) -> UInt32
     private typealias IOObjectGetClassFn = @convention(c) (UInt32, UnsafeMutablePointer<CChar>?) -> Int32
     private typealias IORegistryEntryGetChildEntryFn = @convention(c) (UInt32, UnsafePointer<CChar>?, UnsafeMutablePointer<UInt32>?) -> Int32
+    private typealias IORegistryEntryGetParentEntryFn = @convention(c) (UInt32, UnsafePointer<CChar>?, UnsafeMutablePointer<UInt32>?) -> Int32
     private typealias MachPortKobjectFn = @convention(c) (UInt32, UInt32,
                                                           UnsafeMutablePointer<UInt32>?,
                                                           UnsafeMutablePointer<UInt64>?) -> Int32
@@ -176,6 +177,7 @@ final class AGXUATProbe {
     private var ioRegistryEntryFromPath: IORegistryEntryFromPathFn?
     private var ioObjectGetClass: IOObjectGetClassFn?
     private var ioRegistryEntryGetChildEntry: IORegistryEntryGetChildEntryFn?
+    private var ioRegistryEntryGetParentEntry: IORegistryEntryGetParentEntryFn?
     private var machPortKobject: MachPortKobjectFn?
     private var dartCandidates: [UInt64] = []
 
@@ -2327,6 +2329,43 @@ final class AGXUATProbe {
             }
         }
 
+        // === B64: walk AppleSmartIO's parents to RTBuddy(SIO) ===
+        if sioSvc != 0, let getParent = ioRegistryEntryGetParentEntry {
+            var cur = sioSvc
+            var parents: [UInt32] = []
+            for level in 1...4 {
+                var parent: UInt32 = 0
+                let kr = "IOService".withCString { getParent(cur, $0, &parent) }
+                if kr != 0 || parent == 0 {
+                    emit("PAR: level \(level) stop kr=\(kr)")
+                    break
+                }
+                parents.append(parent)
+                let path = ioPath(parent)
+                emit("PAR: level \(level) entry=0x\(String(parent, radix: 16)) path=\(path)")
+                if let p = ipcPortLookup(parent, table: table.base,
+                                         size: table.size, label: "PAR\(level)") {
+                    let kobj = ipcPortInspect(p, label: "PAR\(level)", expectedVTable: 0)
+                    if kobj != 0 {
+                        let obj = ds_kreadptr(kobj &+ 0x20)
+                        let portField = ds_kreadptr(kobj &+ 0x18)
+                        emit(String(format: "PAR: level %d node=0x%llx port_field=0x%llx obj=0x%llx",
+                                    level, kobj, portField, obj))
+                        if obj != 0, plausibleHeapVA(obj) {
+                            let fw = ds_kreadptr(obj &+ 0x21e0)
+                            emit(String(format: "PAR: level %d obj+0x21e0=0x%llx", level, fw))
+                            if fw != 0, ds_isvalid(fw), (fw & 7) == 0 {
+                                firmwareArray(fw, label: "PAR\(level)")
+                            }
+                            followObject(obj, label: "PAR\(level) OBJ")
+                        }
+                    }
+                }
+                cur = parent
+            }
+            for p in parents { _ = ioObjectRelease?(p) }
+        }
+
         if sioSvc != 0 {
             _ = ioObjectRelease?(sioSvc)
         }
@@ -2923,6 +2962,9 @@ final class AGXUATProbe {
         }
         if let ce = dlsym(handle, "IORegistryEntryGetChildEntry") {
             ioRegistryEntryGetChildEntry = unsafeBitCast(ce, to: IORegistryEntryGetChildEntryFn.self)
+        }
+        if let pe = dlsym(handle, "IORegistryEntryGetParentEntry") {
+            ioRegistryEntryGetParentEntry = unsafeBitCast(pe, to: IORegistryEntryGetParentEntryFn.self)
         }
         return true
     }

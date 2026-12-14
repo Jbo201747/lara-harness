@@ -2100,8 +2100,30 @@ final class AGXUATProbe {
                     i += 1
                     continue
                 }
-                for (ap, an) in [(ap18, "18"), (ap20, "20")] {
-                    guard ap != 0, ds_isvalid(ap),
+                // Segment +0x38 is a per-segment heap object (candidate
+                // IOMemoryMap). Dump it and, if its +0x30 is a RAM pointer,
+                // test the signature there. This is the AP-side view.
+                let aux = ds_kreadptr(seg &+ 0x38)
+                if aux != 0, ds_isvalid(aux), zoneVA(aux) || kernelStatic(aux) {
+                    safeWords(aux, 0x48, label: "SEGAUX \(label) i\(i)")
+                    let fa = ds_kreadptr(aux &+ 0x30)
+                    let fl = ds_kread64(aux &+ 0x38)
+                    emit(String(format: "SEGAUX %@ i%u aux=0x%llx +0x30=0x%llx +0x38=0x%llx",
+                                label, i, aux, fa, fl))
+                    if fa != 0, ds_isvalid(fa), zoneVA(fa) || kernelStatic(fa) {
+                        probeFirmwareAt(fa &+ 0x1b46d,
+                                        label: "\(label) i\(i)aux")
+                        if 0x1b46d >= iop, 0x1b46d < iop &+ size {
+                            probeFirmwareAt(fa &+ (0x1b46d &- iop),
+                                            label: "\(label) i\(i)auxrel")
+                        }
+                    }
+                } else {
+                    emit(String(format: "SEGAUX %@ i%u aux=0x%llx not RAM, refused",
+                                label, i, aux))
+                }
+
+                for (ap, an) in [(ap18, "18"), (ap20, "20")] {                    guard ap != 0, ds_isvalid(ap),
                           zoneVA(ap) || kernelStatic(ap) else {
                         emit("SEG \(label) i\(i)ap\(an): AP not RAM, refused")
                         continue
@@ -2479,11 +2501,15 @@ final class AGXUATProbe {
                 emit(String(format: "FWANCHOR: fw vp=0x%llx +0xa0=0x%llx",
                             fwVp, arr))
                 if kernelStatic(fwVp) {
-                    for off in [UInt64(0x28), 0x88, 0x98] {
+                    for off in [UInt64(0x28), 0x88, 0x98, 0xa8] {
                         let raw = ds_kread64(fw &+ off)
                         let ptr = ds_kreadptr(fw &+ off)
                         emit(String(format: "FWANCHOR: fw+0x%llx raw=0x%llx ptr=0x%llx",
                                     off, raw, ptr))
+                        if off == 0x98, ptr != 0, ds_isvalid(ptr),
+                           zoneVA(ptr) || kernelStatic(ptr) {
+                            safeWords(ptr, 0x48, label: "FWDESC")
+                        }
                     }
                     firmwareArray(fw, label: "RTBuddySIO")
                     firmwareMaps(fw, label: "RTBuddySIO")

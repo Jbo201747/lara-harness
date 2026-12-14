@@ -10,6 +10,10 @@ final class GPURaceHarness: ObservableObject {
 
     private let work = DispatchQueue(label: "lara.gpu.race", qos: .userInitiated)
 
+    // Per-run probe log. A fresh timestamped file avoids the B64/B65 failure
+    // where the old file stayed at the previous run's content.
+    private var agxLogPath = ""
+
     // Tuned so the kernel is still spinning when the task is reaped and the
     // observer releases `go` ~250 ms later. If the kernel times out first the
     // result says so instead of silently looking like a negative.
@@ -29,33 +33,61 @@ final class GPURaceHarness: ObservableObject {
     // Read-only AGXUAT page-table probe: locate the live
     // AGXUnifiedAddressTranslator and dump the L1/L2/L3/PTE for two 16 KB
     // Metal buffers. Never writes a PTE.
-    func runAGXUATProbe() {
+    // step: 1 S1 IPC, 2 S2a ports, 3 S2b C2 objects, 4 S2c ASC/DART, 5 S3.
+    func runAGXUATProbe(step: Int = 2) {
         guard !running else { return }
         running = true
         lines.removeAll()
-        // The live syslog relay does not carry app NSLog on 26.0.1, so mirror
-        // the probe output to a Media file that `ipsw idev afc` can pull.
-        let logPath = "/var/mobile/Media/lara_agxuat.log"
-        // Replacing atomically fails if the old file is owned differently
-        // after a panic/reboot. Remove and recreate instead.
-        try? FileManager.default.removeItem(atPath: logPath)
-        _ = FileManager.default.createFile(atPath: logPath, contents: Data())
+
+        // A fresh file per run. The old fixed path silently kept stale
+        // content, which made B64/B65 runs unreadable.
+        let mediaRoot = "/var/mobile/Media"
+        let stamp = String(Int(Date().timeIntervalSince1970 * 1000))
+        let name = "lara_probe_\(stamp)_s\(step).log"
+        let candidates = [
+            mediaRoot + "/" + name,
+            NSHomeDirectory() + "/Documents/" + name,
+            NSTemporaryDirectory() + name,
+        ]
+        var chosen = ""
+        for p in candidates {
+            _ = FileManager.default.createFile(atPath: p, contents: Data())
+            if let fh = FileHandle(forWritingAtPath: p) {
+                let ts = ISO8601DateFormatter().string(from: Date())
+                let header = "[\(ts)] LOG: start file=\(p) step=\(step)\n"
+                fh.write(Data(header.utf8))
+                fh.synchronizeFile()
+                fh.closeFile()
+                chosen = p
+                break
+            }
+        }
+        if chosen.isEmpty {
+            // Keep a path so per-line writes still report the failure site.
+            chosen = candidates[0]
+        }
+        agxLogPath = chosen
+        // Make the newest path discoverable without guessing the timestamp.
+        let latest = mediaRoot + "/lara_probe_latest.txt"
+        try? Data((chosen + "\n").utf8).write(to: URL(fileURLWithPath: latest))
+        appendAGXUATLog("LOG: path=\(chosen) step=\(step) afc=/\(name)")
+
         work.async { [weak self] in
             guard let self else { return }
             AGXUATProbe(emit: { [weak self] line in
                 guard let self else { return }
                 self.emit(line)
                 self.appendAGXUATLog(line)
-            }).run()
+            }).run(step: step)
             DispatchQueue.main.async { self.running = false }
         }
     }
 
     private func appendAGXUATLog(_ line: String) {
-        let path = "/var/mobile/Media/lara_agxuat.log"
+        guard !agxLogPath.isEmpty else { return }
         let ts = ISO8601DateFormatter().string(from: Date())
         let data = Data("[\(ts)] \(line)\n".utf8)
-        if let fh = FileHandle(forWritingAtPath: path) {
+        if let fh = FileHandle(forWritingAtPath: agxLogPath) {
             fh.seekToEndOfFile()
             fh.write(data)
             // A kernel panic loses dirty page cache; force the line to disk
@@ -63,7 +95,7 @@ final class GPURaceHarness: ObservableObject {
             fh.synchronizeFile()
             fh.closeFile()
         } else {
-            try? data.write(to: URL(fileURLWithPath: path))
+            try? data.write(to: URL(fileURLWithPath: agxLogPath))
         }
     }
 

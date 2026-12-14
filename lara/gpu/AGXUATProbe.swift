@@ -167,6 +167,14 @@ final class AGXUATProbe {
     private typealias MachPortKobjectFn = @convention(c) (UInt32, UInt32,
                                                           UnsafeMutablePointer<UInt32>?,
                                                           UnsafeMutablePointer<UInt64>?) -> Int32
+    private typealias IOServiceOpenFn = @convention(c) (UInt32, UInt32, UInt32,
+                                                        UnsafeMutablePointer<UInt32>?) -> Int32
+    private typealias IOConnectCallScalarMethodFn = @convention(c) (UInt32, UInt32,
+                                                                    UnsafePointer<UInt64>?,
+                                                                    UInt32,
+                                                                    UnsafeMutablePointer<UInt64>?,
+                                                                    UnsafeMutablePointer<UInt32>?) -> Int32
+    private typealias IOServiceCloseFn = @convention(c) (UInt32) -> Int32
 
     private var iokitHandle: UnsafeMutableRawPointer?
     private var ioServiceMatching: IOServiceMatchingFn?
@@ -180,6 +188,9 @@ final class AGXUATProbe {
     private var ioObjectGetClass: IOObjectGetClassFn?
     private var ioRegistryEntryGetChildEntry: IORegistryEntryGetChildEntryFn?
     private var machPortKobject: MachPortKobjectFn?
+    private var ioServiceOpen: IOServiceOpenFn?
+    private var ioConnectCallScalarMethod: IOConnectCallScalarMethodFn?
+    private var ioServiceClose: IOServiceCloseFn?
     private var dartCandidates: [UInt64] = []
 
     init(emit: @escaping (String) -> Void) {
@@ -206,6 +217,12 @@ final class AGXUATProbe {
         let kernbase = laramgr.shared.kernbase != 0 ? laramgr.shared.kernbase : ds_get_kernel_base()
         let slide = laramgr.shared.kernslide != 0 ? laramgr.shared.kernslide : ds_get_kernel_slide()
         emit(String(format: "kernbase=0x%llx slide=0x%llx", kernbase, slide))
+
+        if step == 11 {
+            userClientProbe()
+            emit("FOCUS: done")
+            return
+        }
 
         if step == 10 {
             guard setupMetalRetarget() else {
@@ -2662,6 +2679,61 @@ final class AGXUATProbe {
         }
     }
 
+    /// Open AppleSmartIOUserClient and enumerate a few selectors. Purely
+    /// diagnostic: no DMA, no memory writes. If IOServiceOpen is denied, the
+    /// entitlement gate did not take effect on this install.
+    private func userClientProbe() {
+        emit("UC: start")
+        guard loadIOKit(), let open = ioServiceOpen,
+              let call = ioConnectCallScalarMethod,
+              let close = ioServiceClose else {
+            emit("UC: IOKit symbols missing")
+            return
+        }
+        guard let m = "AppleSmartIO".withCString({ ioServiceMatching?($0) }),
+              let get = ioServiceGetMatchingServices else {
+            emit("UC: no IOServiceMatching")
+            return
+        }
+        var iter: UInt32 = 0
+        guard get(0, m, &iter) == 0 else { emit("UC: iterator failed"); return }
+        var svc: UInt32 = 0
+        while true {
+            let s = ioIteratorNext?(iter) ?? 0
+            if s == 0 { break }
+            if svc == 0, ioPath(s).contains("AppleSmartIO") {
+                svc = s
+            } else {
+                _ = ioObjectRelease?(s)
+            }
+        }
+        _ = ioObjectRelease?(iter)
+        guard svc != 0 else { emit("UC: no AppleSmartIO service"); return }
+        emit(String(format: "UC: svc=0x%x path=%@", svc, ioPath(svc)))
+
+        var conn: UInt32 = 0
+        var opened = false
+        for t in 0..<4 {
+            var c: UInt32 = 0
+            let kr = open(svc, mach_task_self_, UInt32(t), &c)
+            emit(String(format: "UC: open type=%d kr=0x%x conn=0x%x",
+                        t, UInt32(bitPattern: kr), c))
+            if kr == 0 { conn = c; opened = true; break }
+        }
+        if opened, conn != 0 {
+            var out = [UInt64](repeating: 0, count: 8)
+            for sel in 0..<12 {
+                var cnt: UInt32 = 8
+                let kr = call(conn, UInt32(sel), nil, 0, &out, &cnt)
+                emit(String(format: "UC: sel %d kr=0x%x cnt=%u o0=0x%llx o1=0x%llx",
+                            sel, UInt32(bitPattern: kr), cnt, out[0], out[1]))
+            }
+            _ = close(conn)
+        }
+        _ = ioObjectRelease?(svc)
+        emit("UC: done")
+    }
+
     private func focusedDART() {
         emit("DARTF: start")
         guard laramgr.shared.dsready else { emit("DARTF: KRW not ready"); return }
@@ -3806,6 +3878,15 @@ final class AGXUATProbe {
         }
         if let ce = dlsym(handle, "IORegistryEntryGetChildEntry") {
             ioRegistryEntryGetChildEntry = unsafeBitCast(ce, to: IORegistryEntryGetChildEntryFn.self)
+        }
+        if let so = dlsym(handle, "IOServiceOpen") {
+            ioServiceOpen = unsafeBitCast(so, to: IOServiceOpenFn.self)
+        }
+        if let cm = dlsym(handle, "IOConnectCallScalarMethod") {
+            ioConnectCallScalarMethod = unsafeBitCast(cm, to: IOConnectCallScalarMethodFn.self)
+        }
+        if let sc = dlsym(handle, "IOServiceClose") {
+            ioServiceClose = unsafeBitCast(sc, to: IOServiceCloseFn.self)
         }
         return true
     }

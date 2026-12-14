@@ -43,7 +43,10 @@
 		<string>IOSurfaceRootUserClient</string>
 		<string>AppleJPEGDriverUserClient</string>
 		<string>H11ANEInDirectPathClient</string>
+		<string>AppleSmartIOUserClient</string>
 	</array>
+	<key>com.apple.driver.AppleSmartIO2.user-client</key>
+	<true/>
 	<key>com.apple.developer.kernel.extended-virtual-addressing</key>
 	<true/>
 	<key>com.apple.developer.kernel.increased-memory-limit</key>

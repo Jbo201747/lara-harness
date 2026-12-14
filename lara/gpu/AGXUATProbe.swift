@@ -1559,38 +1559,44 @@ final class AGXUATProbe {
         return pathBuf.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
     }
 
-    /// Scan only task+0x2f0..0x340. A candidate must be a plausible heap
-    /// pointer, have `xpaci([space+0x50]) == task`, and decode an is_table.
+    /// Scan only task+0x2f0..0x340. Only the proven `itk_space` slot (or a
+    /// value that is the same object under a different PAC) is dereferenced;
+    /// every other slot is printed raw. 0x310 is proved by the writer
+    /// (ipc_task_init) and the reader (task_deallocate_internal), and
+    /// ipc_entry_dealloc proves a freed entry has ie_object == 0, so this
+    /// removes the last unprovable dereference.
     private func ipcSpaceScan(task: UInt64) -> [UInt64] {
         var candidates: [UInt64] = []
+        let slot = ds_kreadptr(task &+ IPC.taskItkSpace)
+        let slotLow = slot & 0x0000_ffff_ffff_ffff
         var off = IPC.spaceScanLo
         while off <= IPC.spaceScanHi {
             let raw = ds_kread64(task &+ off)
             let ptr = ds_kreadptr(task &+ off)
-            guard raw != 0, ds_isvalid(ptr), plausibleHeapVA(ptr) else {
-                if raw != 0 {
-                    emit(String(format: "SPC: +0x%llx raw=0x%llx ptr=0x%llx skip",
-                                off, raw, ptr))
-                }
+            if raw == 0 {
                 off += 8
                 continue
             }
+            let sameObject = slotLow != 0 &&
+                (ptr & 0x0000_ffff_ffff_ffff) == slotLow
+            guard sameObject, ds_isvalid(ptr), plausibleHeapVA(ptr) else {
+                emit(String(format: "SPC: +0x%llx raw=0x%llx ptr=0x%llx raw-only",
+                            off, raw, ptr))
+                off += 8
+                continue
+            }
+            let refcnt = ds_kread32(ptr &+ IPC.spaceRefcnt)
             let isTaskRaw = ds_kread64(ptr &+ IPC.spaceIsTask)
             let isTask = ds_kreadptr(ptr &+ IPC.spaceIsTask)
-            if isTask == task {
-                let refcnt = ds_kread32(ptr &+ IPC.spaceRefcnt)
-                let tableRaw = ds_kread64(ptr &+ IPC.spaceIsTable)
-                let table = ds_kreadptr(ptr &+ IPC.spaceIsTable)
-                let dec = decodeTaggedTable(table)
-                let ok = ds_isvalid(dec.base) && plausibleHeapVA(dec.base)
-                emit(String(format: "SPC: +0x%llx ptr=0x%llx refcnt=0x%x is_task_raw=0x%llx is_task=0x%llx table_raw=0x%llx table=0x%llx base=0x%llx size=0x%llx %@",
-                            off, ptr, refcnt, isTaskRaw, isTask, tableRaw,
-                            table, dec.base, dec.size, ok ? "CANDIDATE" : "bad-table"))
-                if ok { candidates.append(ptr) }
-            } else {
-                emit(String(format: "SPC: +0x%llx ptr=0x%llx is_task_raw=0x%llx is_task=0x%llx no-match",
-                            off, ptr, isTaskRaw, isTask))
-            }
+            let tableRaw = ds_kread64(ptr &+ IPC.spaceIsTable)
+            let table = ds_kreadptr(ptr &+ IPC.spaceIsTable)
+            let dec = decodeTaggedTable(table)
+            let ok = (isTask == task) && ds_isvalid(dec.base) &&
+                plausibleHeapVA(dec.base)
+            emit(String(format: "SPC: +0x%llx ptr=0x%llx refcnt=0x%x is_task_raw=0x%llx is_task=0x%llx table_raw=0x%llx table=0x%llx base=0x%llx size=0x%llx %@",
+                        off, ptr, refcnt, isTaskRaw, isTask, tableRaw,
+                        table, dec.base, dec.size, ok ? "CANDIDATE" : "bad-table"))
+            if ok { candidates.append(ptr) }
             off += 8
         }
         return candidates
@@ -1657,18 +1663,25 @@ final class AGXUATProbe {
     @discardableResult
     private func ipcPortInspect(_ port: UInt64, label: String,
                                 expectedVTable: UInt64) -> UInt64 {
+        // Read only the first word first: ipc_port_destroy proves
+        // 1 <= (io_bits & 0xff) < 0x2e for a real ipc_object. If that fails we
+        // stop before touching anything else in the object.
         let ioBits = ds_kread32(port)
-        let refs = ds_kread32(port &+ 4)
         let type = UInt64(ioBits & 0xff)
         let typeOk = type > 0 && type < 0x2e
+        guard typeOk else {
+            emit(String(format: "PRT %@: io_bits=0x%x type=0x%llx type_ok=NO (not an ipc_object)",
+                        label, ioBits, type))
+            return 0
+        }
+        let refs = ds_kread32(port &+ 4)
         let recvRaw = ds_kread64(port &+ 0x08)
         let recv = ds_kreadptr(port &+ 0x08)
         let p48 = ds_kread64(port &+ 0x48)
         let kobjRaw = ds_kread64(port &+ IPC.portKobject)
         let kobj = ds_kreadptr(port &+ IPC.portKobject)
-        emit(String(format: "PRT %@: io_bits=0x%x refs=0x%x type=0x%llx type_ok=%@ recv8_raw=0x%llx recv8=0x%llx +0x48=0x%llx kobj_raw=0x%llx kobj=0x%llx",
-                    label, ioBits, refs, type, typeOk ? "yes" : "NO",
-                    recvRaw, recv, p48, kobjRaw, kobj))
+        emit(String(format: "PRT %@: io_bits=0x%x refs=0x%x type=0x%llx type_ok=yes recv8_raw=0x%llx recv8=0x%llx +0x48=0x%llx kobj_raw=0x%llx kobj=0x%llx",
+                    label, ioBits, refs, type, recvRaw, recv, p48, kobjRaw, kobj))
         var d = ""
         var o: UInt64 = 0
         while o < 0x60 {

@@ -2,6 +2,13 @@ import SwiftUI
 
 struct GPURaceView: View {
     @StateObject private var harness = GPURaceHarness()
+    private let probeSteps: [(Int, String)] = [
+        (1, "Probe S1: IPC"),
+        (2, "Probe S2: objects"),
+        (3, "Probe S3: parents"),
+        (4, "Probe S4: +0x21e0"),
+        (5, "Probe S5: full"),
+    ]
 
     var body: some View {
         List {
@@ -16,10 +23,12 @@ struct GPURaceView: View {
                 }
                 .disabled(harness.running)
 
-                Button(harness.running ? "Running…" : "Probe (read-only)") {
-                    harness.runAGXUATProbe()
+                ForEach(probeSteps, id: \.0) { step, title in
+                    Button(harness.running ? "Running…" : title) {
+                        harness.runAGXUATProbe(limit: step)
+                    }
+                    .disabled(harness.running)
                 }
-                .disabled(harness.running)
 
                 DisclosureGroup("Deprecated UAF tests") {
                     Button(harness.running ? "Running…" : "UAF B0: shared target") {

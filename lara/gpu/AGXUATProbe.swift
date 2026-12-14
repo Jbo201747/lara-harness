@@ -148,6 +148,9 @@ final class AGXUATProbe {
     private let diagnosticsOnly = true
     // Focused SIO/DART object check; skips the long AGX/Metal diagnostics.
     private let focusOnly = true
+    // 1 = IPC/self-test, 2 = +service objects, 3 = +parent walk (no +0x21e0),
+    // 4 = full (read +0x21e0 and firmware arrays).
+    private var probeLimit = 4
 
     private let emit: (String) -> Void
 
@@ -189,8 +192,9 @@ final class AGXUATProbe {
 
     /// Runs synchronously on the caller's queue. Call from a background queue:
     /// every kernel read blocks.
-    func run() {
-        emit("AGXUAT probe (READ-ONLY, no PTE writes)")
+    func run(limit: Int = 4) {
+        probeLimit = limit
+        emit("AGXUAT probe (READ-ONLY, no PTE writes) limit=\(limit)")
 
         guard laramgr.shared.dsready else {
             emit("ERROR: KRW not ready — tap Run Exploit first")
@@ -2120,6 +2124,10 @@ final class AGXUATProbe {
             emit("IPC DIAG: ABORT (IPC chain untrusted; no autda attempted)")
             return
         }
+        if probeLimit <= 1 {
+            emit("STEP: stop after IPC (limit 1)")
+            return
+        }
 
         var smartPort: UInt64 = 0
         var dartPort: UInt64 = 0
@@ -2296,6 +2304,10 @@ final class AGXUATProbe {
 
         // === B59: the kobject is a hash node; +0x20 is the real object ===
         emit("C2C: node -> object (+0x20)")
+        if probeLimit <= 2 {
+            emit("STEP: stop after parent lookups (limit 2)")
+            return
+        }
         for (k, label, p) in [(smartKobj, "SmartIO", smartPort),
                                (dartKobj, "DART", dartPort),
                                (ascKobj, "ASC", ascPort)] {
@@ -2352,12 +2364,16 @@ final class AGXUATProbe {
                         emit(String(format: "PAR: level %d node=0x%llx port_field=0x%llx obj=0x%llx",
                                     level, kobj, portField, obj))
                         if obj != 0, plausibleHeapVA(obj) {
-                            let fw = ds_kreadptr(obj &+ 0x21e0)
-                            emit(String(format: "PAR: level %d obj+0x21e0=0x%llx", level, fw))
-                            if fw != 0, ds_isvalid(fw), (fw & 7) == 0 {
-                                firmwareArray(fw, label: "PAR\(level)")
+                            if probeLimit >= 4 {
+                                let fw = ds_kreadptr(obj &+ 0x21e0)
+                                emit(String(format: "PAR: level %d obj+0x21e0=0x%llx", level, fw))
+                                if fw != 0, ds_isvalid(fw), (fw & 7) == 0 {
+                                    firmwareArray(fw, label: "PAR\(level)")
+                                }
                             }
-                            followObject(obj, label: "PAR\(level) OBJ")
+                            if probeLimit >= 5 {
+                                followObject(obj, label: "PAR\(level) OBJ")
+                            }
                         }
                     }
                 }

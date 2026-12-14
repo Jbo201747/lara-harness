@@ -2082,14 +2082,22 @@ final class AGXUATProbe {
                                    label: String) {
         var i: UInt32 = 0
         while i < count, i < 8 {
+            let segRaw = ds_kread64(elems &+ UInt64(i) &* 8)
             let seg = ds_kreadptr(elems &+ UInt64(i) &* 8)
             if seg != 0, ds_isvalid(seg), zoneVA(seg) || kernelStatic(seg) {
                 let ap18 = ds_kreadptr(seg &+ 0x18)
                 let ap20 = ds_kreadptr(seg &+ 0x20)
                 let iop = ds_kread64(seg &+ 0x28)
                 let size = ds_kread64(seg &+ 0x30)
-                emit(String(format: "SEG %@ i%u seg=0x%llx +18=0x%llx +20=0x%llx iop=0x%llx size=0x%llx",
-                            label, i, seg, ap18, ap20, iop, size))
+                emit(String(format: "SEG %@ i%u seg_raw=0x%llx seg=0x%llx +18=0x%llx +20=0x%llx iop=0x%llx size=0x%llx",
+                            label, i, segRaw, seg, ap18, ap20, iop, size))
+                let iopSane = iop >= 0x1_0000_0000 && iop < 0x1_2000_0000
+                let sizeSane = size > 0 && size <= 0x200_0000
+                if !iopSane || !sizeSane {
+                    emit("SEG \(label) i\(i): implausible iop/size, skipped")
+                    i += 1
+                    continue
+                }
                 for (ap, an) in [(ap18, "18"), (ap20, "20")] {
                     guard ap != 0, ds_isvalid(ap),
                           zoneVA(ap) || kernelStatic(ap) else {
@@ -2103,7 +2111,13 @@ final class AGXUATProbe {
                                             label: "\(label) i\(i)ap\(an)s\(String(sigVA, radix: 16))")
                         }
                     }
+                    // Also test the raw descriptor base (segments-only load).
+                    probeFirmwareAt(ap &+ 0x1b46d,
+                                    label: "\(label) i\(i)ap\(an)base")
                 }
+            } else {
+                emit(String(format: "SEG %@ i%u seg_raw=0x%llx seg=0x%llx not RAM, refused",
+                            label, i, segRaw, seg))
             }
             i += 1
         }
@@ -2120,14 +2134,20 @@ final class AGXUATProbe {
             emit("FWA \(label): arr is not a RAM pointer, refused")
             return
         }
+        // OSArray header observed on this build (fw+0xa0):
+        //   +0x00 vptr, +0x08 retain/flags, +0x14 count,
+        //   +0x20 element-array pointer (PAC'd)  <- not +0x28 (that is the
+        //   array's own vtable/meta word and produced the bogus SEG lines).
         safeWords(arr, 0x40, label: "FWA \(label) arr")
-        for (co, eo) in [(UInt64(0x14), UInt64(0x28)),
-                         (0x10, 0x28), (0x38, 0x30)] {
+        for (co, eo) in [(UInt64(0x14), UInt64(0x20)),
+                         (0x10, 0x20), (0x14, 0x28), (0x38, 0x30)] {
             let c = safeKread32(arr &+ co) ?? 0
+            let eRaw = ds_kread64(arr &+ eo)
             let e = ds_kreadptr(arr &+ eo)
-            emit(String(format: "FWA %@ count@0x%llx=%u elems@0x%llx=0x%llx",
-                        label, co, c, eo, e))
-            if c > 0, c <= 64, e != 0, ds_isvalid(e), (e & 7) == 0 {
+            emit(String(format: "FWA %@ count@0x%llx=%u elems@0x%llx_raw=0x%llx elems=0x%llx",
+                        label, co, c, eo, eRaw, e))
+            if c > 0, c <= 64, e != 0, ds_isvalid(e), (e & 7) == 0,
+               zoneVA(e) || kernelStatic(e) {
                 probeSegmentArray(e, count: c, label: label)
                 return
             }
@@ -2405,6 +2425,12 @@ final class AGXUATProbe {
                 emit(String(format: "FWANCHOR: fw vp=0x%llx +0xa0=0x%llx",
                             fwVp, arr))
                 if kernelStatic(fwVp) {
+                    for off in [UInt64(0x28), 0x88, 0x98] {
+                        let raw = ds_kread64(fw &+ off)
+                        let ptr = ds_kreadptr(fw &+ off)
+                        emit(String(format: "FWANCHOR: fw+0x%llx raw=0x%llx ptr=0x%llx",
+                                    off, raw, ptr))
+                    }
                     firmwareArray(fw, label: "RTBuddySIO")
                 } else {
                     emit("FWANCHOR: fw vptr is not a static kernel pointer -> refuse")

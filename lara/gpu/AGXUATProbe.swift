@@ -2309,6 +2309,7 @@ final class AGXUATProbe {
                 firmwareArray(fw, label: "\(label)+0x90")
                 let ep2 = ds_kreadptr(obj &+ 0x98)
                 if ep2 != 0, plausibleHeapVA(ep2) {
+                    firmwareArray(ep2, label: "\(label) ep")
                     let fw3 = ds_kreadptr(ep2 &+ 0x18)
                     firmwareArray(fw3, label: "\(label) ep+0x18")
                 }

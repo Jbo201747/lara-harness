@@ -56,6 +56,11 @@ struct GPURaceView: View {
                 }
                 .disabled(harness.running)
 
+                Button(harness.running ? "Running." : "SPTM read (corrected)") {
+                    harness.runAGXUATProbe(step: 13)
+                }
+                .disabled(harness.running)
+
                 DisclosureGroup("Deprecated UAF tests") {
                     Button(harness.running ? "Running…" : "UAF B0: shared target") {
                         harness.runUAFShared()

@@ -56,8 +56,13 @@ struct GPURaceView: View {
                 }
                 .disabled(harness.running)
 
-                Button(harness.running ? "Running." : "SPTM read (corrected)") {
+                Button(harness.running ? "Running." : "SPTM globals (G/ctx)") {
                     harness.runAGXUATProbe(step: 13)
+                }
+                .disabled(harness.running)
+
+                Button(harness.running ? "Running." : "SPTM write test (RW)") {
+                    harness.runAGXUATProbe(step: 14)
                 }
                 .disabled(harness.running)
 
